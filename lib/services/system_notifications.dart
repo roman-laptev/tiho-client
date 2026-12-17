@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -16,7 +15,17 @@ class SystemNotifications {
   static bool _permissionRequested = false;
   static bool _permissionGranted = false;
 
-  static bool get isSupported => !kIsWeb && Platform.isMacOS;
+  /// Платформу берём из `defaultTargetPlatform`, а не из `Platform.isMacOS`:
+  /// так ветку можно покрыть юнит-тестами (`debugDefaultTargetPlatformOverride`).
+  static bool get isSupported =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+
+  /// Сброс закэшированного разрешения — только для тестов.
+  @visibleForTesting
+  static void debugResetPermission() {
+    _permissionRequested = false;
+    _permissionGranted = false;
+  }
 
   /// Регистрирует канал и обработчик нажатия на системное уведомление.
   static void init({required void Function(String chatId) onTap}) {

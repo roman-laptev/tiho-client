@@ -114,6 +114,16 @@ void _openChatFromNotification(String chatId) {
     window.focus();
   }
   _BannerOverlay.instance.show(null);
+
+  // Чат открываем только авторизованному пользователю: уведомление могло
+  // прийти до выхода из аккаунта или вытеснения сессии другим устройством.
+  final context = navigatorKey.currentContext;
+  if (context == null) return;
+  final container = ProviderScope.containerOf(context, listen: false);
+  if (container.read(authProvider).value is! AuthAuthenticated) return;
+  // Этот чат уже открыт на экране — не дублируем экран в стеке.
+  if (container.read(activeChatIdProvider) == chatId) return;
+
   navigatorKey.currentState?.push(
     MaterialPageRoute<void>(builder: (_) => ChatScreen(chatId: chatId)),
   );
@@ -129,6 +139,9 @@ class _Root extends ConsumerStatefulWidget {
 class _RootState extends ConsumerState<_Root> {
   Window? _window;
 
+  /// Id слушателя окна: `addListener` возвращает его, по нему и снимаем.
+  ListenerId? _windowListener;
+
   @override
   void initState() {
     super.initState();
@@ -137,7 +150,7 @@ class _RootState extends ConsumerState<_Root> {
     final window = WindowManager.instance.getCurrent();
     _window = window;
     if (window != null) {
-      window.addListener(_onWindowEvent);
+      _windowListener = window.addListener(_onWindowEvent);
       WidgetsBinding.instance.addPostFrameCallback((_) => _updateWindowFocus());
     }
   }
@@ -158,6 +171,14 @@ class _RootState extends ConsumerState<_Root> {
         event is WindowOcclusionChangedEvent) {
       _updateWindowFocus();
     }
+  }
+
+  @override
+  void dispose() {
+    // Слушатель окна живёт дольше нашего State — обязательно снимаем.
+    final listener = _windowListener;
+    if (listener != null) _window?.removeListener(listener);
+    super.dispose();
   }
 
   @override

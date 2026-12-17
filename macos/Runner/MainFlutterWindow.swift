@@ -50,7 +50,7 @@ class MainFlutterWindow: NSWindow, UNUserNotificationCenterDelegate {
         if self?.notificationsAuthorized != true {
           // macOS 27 не выдаёт разрешение на UNUserNotificationCenter
           // ad-hoc подписанным приложениям — используем Dock + звук + бейдж.
-          self?.fallbackNotification(title: title, body: body)
+          self?.fallbackNotification()
           result(nil)
           return
         }
@@ -70,7 +70,7 @@ class MainFlutterWindow: NSWindow, UNUserNotificationCenterDelegate {
           DispatchQueue.main.async {
             if let error = error {
               NSLog("Tiho notification show error: \(error.localizedDescription)")
-              self?.fallbackNotification(title: title, body: body)
+              self?.fallbackNotification()
               result(nil)
             } else {
               result(nil)
@@ -105,12 +105,15 @@ class MainFlutterWindow: NSWindow, UNUserNotificationCenterDelegate {
 
   /// Запасной сигнал, если системные уведомления недоступны (ad-hoc подпись):
   /// значок в Dock подпрыгивает, играет звук и появляется счётчик на иконке.
-  private func fallbackNotification(title: String, body: String) {
+  ///
+  /// Текст уведомления (title/body) в лог НЕ пишем: он расшифрованный,
+  /// а системный лог macOS сохраняется на диск.
+  private func fallbackNotification() {
     fallbackBadgeCount += 1
     NSApp.dockTile.badgeLabel = "\(fallbackBadgeCount)"
     NSSound(named: NSSound.Name("Glass"))?.play()
     NSApp.requestUserAttention(.criticalRequest)
-    NSLog("Tiho fallback notification: \(title) — \(body)")
+    NSLog("Tiho fallback notification (badge=\(fallbackBadgeCount))")
   }
 
   // Показываем уведомление, даже если окно приложения в этот момент активно.

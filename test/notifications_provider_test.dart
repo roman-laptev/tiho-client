@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:messenger_client/providers/data_providers.dart';
@@ -15,7 +17,9 @@ import 'package:messenger_client/providers/profiles_provider.dart';
 /// - уважаем выключенные уведомления;
 /// - pending_key → «Ожидание ключа…»;
 /// - медиа → тип (📷/🎬/📎);
-/// - таймер не перезапускается при новом сообщении.
+/// - таймер не перезапускается при новом сообщении;
+/// - системное уведомление macOS (`tiho/notifications`) — только когда окно
+///   не в фокусе/свёрнуто (в том числе для сообщения из открытого чата).
 
 /// Управляемый notifier для переопределения в тестах.
 class _FakeEnabled extends NotificationsEnabledNotifier {
@@ -39,17 +43,28 @@ class _FakeClientId extends ClientIdNotifier {
   String? build() => _value;
 }
 
+class _FakeWindowFocused extends WindowFocusedNotifier {
+  _FakeWindowFocused(this._value);
+  final bool _value;
+  @override
+  bool build() => _value;
+}
+
 /// Создаёт контейнер с заданными переопределениями.
 ProviderContainer _container({
   bool enabled = true,
   String? activeChat,
   String? me = 'me',
+  bool windowFocused = true,
 }) {
   final c = ProviderContainer(
     overrides: [
       notificationsEnabledProvider.overrideWith(() => _FakeEnabled(enabled)),
       activeChatIdProvider.overrideWith(() => _FakeActiveChat(activeChat)),
       clientIdProvider.overrideWith(() => _FakeClientId(me)),
+      windowFocusedProvider.overrideWith(
+        () => _FakeWindowFocused(windowFocused),
+      ),
       // Профили и БД не нужны для правил — отдаём пустые/пусто.
       profilesProvider.overrideWith((ref) => Stream.value(const {})),
       databaseProvider.overrideWithValue(null),
@@ -57,6 +72,38 @@ ProviderContainer _container({
   );
   addTearDown(c.dispose);
   return c;
+}
+
+/// Перехватывает вызовы нативного канала уведомлений `tiho/notifications`.
+List<MethodCall> _mockNotificationsChannel() {
+  final calls = <MethodCall>[];
+  const channel = MethodChannel('tiho/notifications');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    calls.add(call);
+    if (call.method == 'requestPermission') return true;
+    return null;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  return calls;
+}
+
+/// Делает вид, что тест запущен на macOS (`SystemNotifications.isSupported`).
+void _useMacOS() {
+  debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+  addTearDown(() => debugDefaultTargetPlatformOverride = null);
+}
+
+/// Вызовы `show` из перехваченного канала.
+List<MethodCall> _showCalls(List<MethodCall> calls) =>
+    calls.where((call) => call.method == 'show').toList();
+
+/// Даёт завершиться асинхронным `SystemNotifications.show` (unawaited).
+Future<void> _settle() async {
+  for (var i = 0; i < 5; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
 }
 
 void main() {
@@ -93,15 +140,13 @@ void main() {
     expect(c.read(notificationProvider), isNull);
   });
 
-  test('показывает баннер в списке чатов (активный чат не открыт)', () {
+  test('не показывает, если ни один чат не открыт', () {
     final c = _container(activeChat: null);
     final notifier = c.read(notificationProvider.notifier);
 
     notifier.onDecryptedMessage(chatId: 'chatB', from: 'bob', text: 'x');
 
-    final data = c.read(notificationProvider);
-    expect(data, isNotNull);
-    expect(data!.chatId, 'chatB');
+    expect(c.read(notificationProvider), isNull);
   });
 
   test('не показывает при выключенных уведомлениях', () {
@@ -186,5 +231,105 @@ void main() {
 
     notifier.dismiss();
     expect(c.read(notificationProvider), isNull);
+  });
+
+  group('системные уведомления macOS', () {
+    test('окно не в фокусе → show для сообщения в другом чате', () async {
+      _useMacOS();
+      final calls = _mockNotificationsChannel();
+      final c = _container(activeChat: 'chatA', windowFocused: false);
+      final notifier = c.read(notificationProvider.notifier);
+
+      notifier.onDecryptedMessage(chatId: 'chatB', from: 'bob', text: 'привет');
+      await _settle();
+
+      final show = _showCalls(calls);
+      expect(show, hasLength(1));
+      expect(show.single.arguments, {
+        'title': 'bob',
+        'body': 'привет',
+        'chatId': 'chatB',
+      });
+      // Старое правило баннера не изменилось: чат открыт → баннер есть.
+      expect(c.read(notificationProvider), isNotNull);
+    });
+
+    test(
+      'окно не в фокусе, сообщение из открытого чата → только системное',
+      () async {
+        _useMacOS();
+        final calls = _mockNotificationsChannel();
+        final c = _container(activeChat: 'chatA', windowFocused: false);
+        final notifier = c.read(notificationProvider.notifier);
+
+        notifier.onDecryptedMessage(chatId: 'chatA', from: 'bob', text: 'тут');
+        await _settle();
+
+        expect(_showCalls(calls), hasLength(1));
+        expect(c.read(notificationProvider), isNull);
+      },
+    );
+
+    test(
+      'окно не в фокусе, список чатов → есть системное, нет баннера',
+      () async {
+        _useMacOS();
+        final calls = _mockNotificationsChannel();
+        final c = _container(activeChat: null, windowFocused: false);
+        final notifier = c.read(notificationProvider.notifier);
+
+        notifier.onDecryptedMessage(chatId: 'chatB', from: 'bob', text: 'x');
+        await _settle();
+
+        expect(_showCalls(calls), hasLength(1));
+        expect(c.read(notificationProvider), isNull);
+      },
+    );
+
+    test('для группы заголовок «название: имя»', () async {
+      _useMacOS();
+      final calls = _mockNotificationsChannel();
+      final c = _container(activeChat: 'chatA', windowFocused: false);
+      final notifier = c.read(notificationProvider.notifier);
+
+      notifier.onDecryptedMessage(
+        chatId: 'grp:team',
+        from: 'bob',
+        text: 'всем привет',
+      );
+      await _settle();
+
+      final args = _showCalls(calls).single.arguments as Map;
+      expect(args['title'], 'team: bob');
+      expect(args['body'], 'всем привет');
+      expect(args['chatId'], 'grp:team');
+    });
+
+    test('окно в фокусе → системное уведомление не показывается', () async {
+      _useMacOS();
+      final calls = _mockNotificationsChannel();
+      final c = _container(activeChat: 'chatA');
+      final notifier = c.read(notificationProvider.notifier);
+
+      notifier.onDecryptedMessage(chatId: 'chatB', from: 'bob', text: 'привет');
+      await _settle();
+
+      expect(_showCalls(calls), isEmpty);
+      // In-app баннер работает как раньше.
+      expect(c.read(notificationProvider), isNotNull);
+    });
+
+    test('своё сообщение → ни баннера, ни системного уведомления', () async {
+      _useMacOS();
+      final calls = _mockNotificationsChannel();
+      final c = _container(activeChat: 'chatA', me: 'me', windowFocused: false);
+      final notifier = c.read(notificationProvider.notifier);
+
+      notifier.onDecryptedMessage(chatId: 'chatB', from: 'me', text: 'моё');
+      await _settle();
+
+      expect(_showCalls(calls), isEmpty);
+      expect(c.read(notificationProvider), isNull);
+    });
   });
 }

@@ -116,10 +116,10 @@ class BannerData {
 /// мусор. Теперь текст приходит уже расшифрованным из `auth_provider`
 /// (единственная точка расшифровки) через [onDecryptedMessage].
 ///
-/// Правила:
-/// - баннер показываем для нового чужого сообщения из любого чата, кроме
-///   открытого прямо сейчас, — в том числе на экране списка чатов и настроек;
-/// - свои сообщения и сообщения из открытого чата при активном окне игнорируем;
+/// Правила (согласованы с пользователем):
+/// - баннер только внутри чата (в списке чатов и настройках — не показываем
+///   и не копим);
+/// - свои сообщения и сообщения из открытого чата игнорируем;
 /// - если окно не в фокусе/свёрнуто, на macOS показываем системное уведомление
 ///   (Notification Center), даже для сообщения в открытом чате;
 /// - баннер висит 3 секунды, таймер при новых сообщениях НЕ перезапускается;
@@ -164,12 +164,6 @@ class NotificationNotifier extends Notifier<BannerData?> {
     final activeChatId = ref.read(activeChatIdProvider);
     final windowFocused = ref.read(windowFocusedProvider);
 
-    // Сообщение из открытого чата при активном окне — пользователь и так
-    // его видит. Если окно не в фокусе/свёрнуто — ниже покажем системное
-    // уведомление macOS.
-    final isActiveChat = chatId == activeChatId;
-    if (isActiveChat && windowFocused) return;
-
     final bannerText = _describe(
       text: text,
       mediaMime: mediaMime,
@@ -186,29 +180,30 @@ class NotificationNotifier extends Notifier<BannerData?> {
       ref.read(profilesProvider).value ?? const {},
       from,
     );
-    final fromLabel = fromName;
     // Название группы: сразу показываем фоллбек из chat_id (`grp:team` →
     // «team»), а если в локальной БД есть заданное участниками имя — ниже
     // подменяем его, не дожидаясь чтения из БД.
     final groupName = isGroup ? _groupNameOf(chatId) : null;
 
-    // Системное уведомление macOS, когда окно не в фокусе/свёрнуто.
+    // Системное уведомление macOS, когда окно не в фокусе/свёрнуто — для
+    // любого чата, включая открытый: пользователь окно сейчас не видит.
     if (!windowFocused) {
       unawaited(
         SystemNotifications.show(
-          title: groupName != null ? '$groupName: $fromLabel' : fromLabel,
+          title: groupName != null ? '$groupName: $fromName' : fromName,
           body: bannerText,
           chatId: chatId,
         ),
       );
     }
 
-    // Для сообщения в открытом чате баннер не нужен: при неактивном окне
-    // уже показано системное уведомление.
-    if (isActiveChat) return;
+    // Старое правило: баннер показываем только когда открыт какой-то чат
+    // (в списке чатов и настройках — не показываем и не копим).
+    if (activeChatId == null) return;
 
-    // На экране списка чатов/настроек activeChatId == null — баннер всё равно
-    // показываем, чтобы новые сообщения были заметны.
+    // Сообщение из открытого чата — пользователь и так его видит.
+    if (chatId == activeChatId) return;
+
     state = BannerData(
       chatId: chatId,
       from: from,

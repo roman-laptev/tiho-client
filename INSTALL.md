@@ -78,6 +78,9 @@
   плеера показывается кнопка «Открыть в плеере»;
 - превью видео генерируется через `ffmpeg`, а при его отсутствии — через
   Quick Look (`qlmanage` + `sips`);
+- ATS (App Transport Security) отключён намеренно (`NSAllowsArbitraryLoads`):
+  адрес сервера задаёт пользователь, допустим `ws://` без TLS; переписка
+  защищена E2E (libsignal), медиа — AES-256-GCM;
 - иконка приложения генерируется скриптом
   `bash tool/icons/generate_macos_icons.sh` (нужен только `sips` из macOS).
 
