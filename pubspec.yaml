@@ -20,7 +20,7 @@ dependencies:
   path: ^1.9.0
 
   # secure storage (token)
-  flutter_secure_storage: ^9.2.2
+  flutter_secure_storage: ^9.2.4
 
   # websocket
   web_socket_channel: ^3.0.1
@@ -28,7 +28,9 @@ dependencies:
   # utils
   uuid: ^4.5.1
   intl: ^0.19.0
-  window_manager: ^0.6.0
+  # 0.7.x требует Flutter 3.50 / Dart 3.14 (нативный macOS/Windows/Linux core);
+  # на Flutter 3.47–3.49 pub выберет совместимую 0.6.x.
+  window_manager: ">=0.6.0 <0.8.0"
   visibility_detector: ^0.4.0+2
   shared_preferences: ^2.5.6
   scrollable_positioned_list: ^0.3.8

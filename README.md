@@ -27,6 +27,10 @@ Android: скачайте APK из релиза и установите
 - Flutter 3.47+ (Dart 3.10+; в `pubspec.yaml` — `sdk: ^3.10.0`)
 - Linux: `libsecret-devel`, `gtk3-devel` (для `flutter_secure_storage`, `window_manager`)
 - Android: Android SDK + эмулятор/устройство (для `flutter run -d android`)
+- macOS: Flutter 3.50+ (Dart 3.14+), полный Xcode (не только Command Line
+  Tools), CocoaPods (`brew install cocoapods` — нужен для
+  `flutter_secure_storage_macos`); опционально `ffmpeg` для превью видео
+  (без него используется Quick Look)
 
 ## Установка
 
@@ -59,6 +63,55 @@ Android: скачайте APK из релиза и установите
 `bob-secret-change-me`, `carol-secret-change-me`,
 `deepseek-secret-change-me` для бота `DeepSeek`). Дальше — автологин.
 
+## Запуск (macOS)
+
+Требуется macOS 12+, Flutter 3.50+ (Dart 3.14+), полный Xcode (сборка
+десктопных приложений Flutter не работает с одними Command Line Tools) и
+CocoaPods (`brew install cocoapods`).
+
+    flutter pub get
+    flutter run -d macos
+
+Если `xcode-select` всё ещё указывает на Command Line Tools, переключитесь на
+Xcode (нужен пароль) или задайте `DEVELOPER_DIR` на время команды:
+
+    sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+    # или:
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+
+Сборка релизного `.app` одной командой (сама находит `/Applications/Xcode.app`
+и проверяет CocoaPods):
+
+    bash tool/build_macos.sh
+
+Готовый бандл: `build/macos/Build/Products/Release/tiho_client.app`.
+Адрес сервера (`127.0.0.1:8080` для локального) и токен вводятся на экране входа.
+
+Особенности macOS-сборки:
+- сеть (WebSocket/HTTP к серверу) разрешена через entitlements
+  (`network.client`), App Sandbox включён;
+- токен и ключ SQLCipher хранятся в Keychain (`flutter_secure_storage`);
+  на macOS используется обычная связка ключей
+  (`useDataProtectionKeyChain: false`), чтобы работала ad-hoc подпись без
+  provisioning profile;
+- локальная БД лежит в контейнере приложения
+  `~/Library/Containers/com.example.messengerClient/Data/Documents/`;
+- файлы открываются через `url_launcher` / `open`;
+- превью видео — через `ffmpeg`, а без него через Quick Look (`qlmanage` + `sips`);
+- видео воспроизводится встроенным `video_player` (macOS-реализация через
+  AVFoundation), при ошибке — кнопка «Открыть в плеере»;
+- системные уведомления macOS (Notification Center) при неактивном/свёрнутом
+  окне, клик по уведомлению открывает нужный чат; in-app баннер о новом
+  сообщении в другом чате показывается только внутри чата;
+- ATS (App Transport Security) в `Info.plist` отключён намеренно
+  (`NSAllowsArbitraryLoads`): адрес сервера задаёт пользователь, допустим
+  `ws://` без TLS; содержимое переписки защищено E2E (libsignal), медиа —
+  AES-256-GCM;
+- если macOS не разрешает Notification Center для ad-hoc подписи (macOS 27+),
+  автоматически используется fallback: звук, бейдж на иконке и подпрыгивание
+  Dock-иконки; полноценные баннеры Notification Center работают при подписи
+  Apple Development / Developer ID.
+
 ## Запуск (Android)
 
 Эмулятор: хост-машина доступна как `10.0.2.2` (не `localhost`).
@@ -88,6 +141,10 @@ Android: скачайте APK из релиза и установите
 ## Тесты
 
     flutter test
+
+На macOS отдельно проверяется запись/чтение Keychain в реальном приложении:
+
+    flutter test integration_test/macos_keychain_smoke_test.dart -d macos
 
 Сейчас — 12 файлов / 74 теста: libsignal (PQXDH, Double Ratchet, Sender Keys,
 TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES-256-GCM),
@@ -142,7 +199,7 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
         ├── media_service.dart     — HTTP upload/download медиа + AES-256-GCM
         ├── avatar_service.dart    — сжатие, upload/download, кэш аватарок
         ├── history_service.dart   — очистка истории по сроку хранения
-        ├── open_external.dart     — открытие файлов (gio на Linux, fallback OpenFilex)
+        ├── open_external.dart     — открытие файлов (gio на Linux, url_launcher/open на macOS, fallback OpenFilex)
         ├── video_thumb.dart       — кадр-превью для видео (video_thumbnail / ffmpeg)
         ├── link_preview.dart      — загрузка og-метаданных и картинки превью
         └── link_preview_store.dart — белый список доменов и бессрочный кэш превью
@@ -180,12 +237,12 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
   файлы шифруются AES-256-GCM, ключ — внутри E2E-сообщения.
 - Аватарки пользователей и групп: кроп, сжатие 512×512, кэш по версии.
 - Presence: онлайн-статусы участников (`presence_query`).
-- Уведомления: in-app баннеры о новых сообщениях.
+- Уведомления: in-app баннер о новом сообщении в другом чате и системные уведомления macOS (Notification Center), когда окно не в фокусе или свёрнуто; клик по уведомлению открывает чат.
 - Настройки: тёмная тема, размер шрифта (мелкий/обычный/крупный).
 - Превью ссылок: карточка под сообщением (og:image, заголовок, описание, домен),
   тап по карточке открывает ссылку в браузере.
-- Превью видео: кадр-превью в списке чатов, в reply и в баббле (Linux — через `ffmpeg`).
-- Открытие файлов во внешнем приложении (`gio open` на Linux, `OpenFilex` иначе).
+- Превью видео: кадр-превью в списке чатов, в reply и в баббле (Linux/macOS — через `ffmpeg`, на macOS без него — Quick Look).
+- Открытие файлов во внешнем приложении (`gio open` на Linux, `url_launcher`/`open` на macOS, `OpenFilex` иначе).
 
 ## Превью ссылок
 

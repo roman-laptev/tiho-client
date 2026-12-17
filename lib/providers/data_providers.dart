@@ -3,6 +3,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:libsignal/libsignal.dart';
 
 import '../data/database.dart';
+import '../data/db_crypto.dart';
 import '../data/ws_client.dart';
 import '../services/server_config.dart';
 import '../services/signal_service.dart';
@@ -34,7 +35,7 @@ final databaseProvider = Provider<AppDatabase?>((ref) {
 });
 
 final secureStorageProvider = Provider<FlutterSecureStorage>((ref) {
-  return const FlutterSecureStorage();
+  return appSecureStorage;
 });
 
 /// WebSocket-клиент. Адрес задаётся при подключении (`connect(token, url:)`),

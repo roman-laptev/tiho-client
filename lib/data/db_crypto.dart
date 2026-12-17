@@ -10,6 +10,15 @@ import 'package:sqlite3/sqlite3.dart';
 /// только в `flutter_secure_storage`. В коде, SharedPreferences и логах его нет.
 const String kDbKeyStorageKey = 'db_encrypt_key';
 
+/// Общий экземпляр secure storage для токена и ключа БД.
+///
+/// На macOS Data Protection Keychain (`useDataProtectionKeyChain: true`, дефолт
+/// плагина) требует provisioning profile/application-identifier и падает с
+/// -34018 на ad-hoc подписи. Обычная связка ключей macOS работает без него.
+const FlutterSecureStorage appSecureStorage = FlutterSecureStorage(
+  mOptions: MacOsOptions(useDataProtectionKeyChain: false),
+);
+
 /// Возвращает пароль БД, создавая его при первом запуске.
 ///
 /// 32 случайных байта из `Random.secure()` в hex (64 символа).

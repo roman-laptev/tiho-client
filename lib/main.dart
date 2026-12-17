@@ -13,7 +13,7 @@ import 'screens/chat_list_screen.dart';
 import 'screens/chat_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/superseded_screen.dart';
-
+import 'services/system_notifications.dart';
 import 'widgets/in_app_banner.dart';
 import 'window_state.dart';
 
@@ -23,6 +23,10 @@ void main() async {
   // Инициализация libsignal (Signal Protocol) — до любого шифрования.
   // Повторные вызовы безопасны (no-op).
   await LibSignal.init();
+
+  // Системные уведомления macOS: канал + обработчик нажатия.
+  SystemNotifications.init(onTap: _openChatFromNotification);
+  unawaited(SystemNotifications.requestPermission());
 
   final window = WindowManager.instance.getCurrent();
   if (window != null) {
@@ -103,11 +107,82 @@ class MessengerApp extends ConsumerWidget {
   }
 }
 
-class _Root extends ConsumerWidget {
+void _openChatFromNotification(String chatId) {
+  final window = WindowManager.instance.getCurrent();
+  if (window != null) {
+    window.show();
+    window.focus();
+  }
+  _BannerOverlay.instance.show(null);
+
+  // Чат открываем только авторизованному пользователю: уведомление могло
+  // прийти до выхода из аккаунта или вытеснения сессии другим устройством.
+  final context = navigatorKey.currentContext;
+  if (context == null) return;
+  final container = ProviderScope.containerOf(context, listen: false);
+  if (container.read(authProvider).value is! AuthAuthenticated) return;
+  // Этот чат уже открыт на экране — не дублируем экран в стеке.
+  if (container.read(activeChatIdProvider) == chatId) return;
+
+  navigatorKey.currentState?.push(
+    MaterialPageRoute<void>(builder: (_) => ChatScreen(chatId: chatId)),
+  );
+}
+
+class _Root extends ConsumerStatefulWidget {
   const _Root();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_Root> createState() => _RootState();
+}
+
+class _RootState extends ConsumerState<_Root> {
+  Window? _window;
+
+  /// Id слушателя окна: `addListener` возвращает его, по нему и снимаем.
+  ListenerId? _windowListener;
+
+  @override
+  void initState() {
+    super.initState();
+    // Следим за фокусом/видимостью окна: когда оно неактивно или свёрнуто,
+    // показываем системные уведомления macOS (Notification Center).
+    final window = WindowManager.instance.getCurrent();
+    _window = window;
+    if (window != null) {
+      _windowListener = window.addListener(_onWindowEvent);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _updateWindowFocus());
+    }
+  }
+
+  void _updateWindowFocus() {
+    final window = _window;
+    if (window == null || !mounted) return;
+    final active = window.isFocused && window.isVisible && !window.isMinimized;
+    ref.read(windowFocusedProvider.notifier).set(active);
+  }
+
+  void _onWindowEvent(WindowEvent event) {
+    if (event is WindowFocusedEvent ||
+        event is WindowBlurredEvent ||
+        event is WindowMinimizedEvent ||
+        event is WindowRestoredEvent ||
+        event is WindowClosedEvent ||
+        event is WindowOcclusionChangedEvent) {
+      _updateWindowFocus();
+    }
+  }
+
+  @override
+  void dispose() {
+    // Слушатель окна живёт дольше нашего State — обязательно снимаем.
+    final listener = _windowListener;
+    if (listener != null) _window?.removeListener(listener);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final auth = ref.watch(authProvider);
 
     // Баннер рисуем в Overlay навигатора: `_Root` — это `home` MaterialApp,

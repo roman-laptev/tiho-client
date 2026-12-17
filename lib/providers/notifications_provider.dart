@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/system_notifications.dart';
 import 'data_providers.dart';
 import 'profiles_provider.dart';
 
@@ -26,8 +27,27 @@ class ActiveChatIdNotifier extends Notifier<String?> {
   void set(String? chatId) => state = chatId;
 }
 
-final activeChatIdProvider =
-    NotifierProvider<ActiveChatIdNotifier, String?>(ActiveChatIdNotifier.new);
+final activeChatIdProvider = NotifierProvider<ActiveChatIdNotifier, String?>(
+  ActiveChatIdNotifier.new,
+);
+
+/// Активно ли окно приложения (в фокусе, видимо и не свёрнуто).
+///
+/// Обновляется из `main.dart` по событиям окна window_manager. Нужен, чтобы
+/// показать системное уведомление macOS, когда окно не в фокусе/свёрнуто
+/// (в том числе для сообщения в открытом чате).
+class WindowFocusedNotifier extends Notifier<bool> {
+  @override
+  bool build() => true;
+
+  void set(bool focused) {
+    if (state != focused) state = focused;
+  }
+}
+
+final windowFocusedProvider = NotifierProvider<WindowFocusedNotifier, bool>(
+  WindowFocusedNotifier.new,
+);
 
 /// Включены ли in-app уведомления (переключатель в настройках).
 class NotificationsEnabledNotifier extends Notifier<bool> {
@@ -100,6 +120,8 @@ class BannerData {
 /// - баннер только внутри чата (в списке чатов и настройках — не показываем
 ///   и не копим);
 /// - свои сообщения и сообщения из открытого чата игнорируем;
+/// - если окно не в фокусе/свёрнуто, на macOS показываем системное уведомление
+///   (Notification Center), даже для сообщения в открытом чате;
 /// - баннер висит 3 секунды, таймер при новых сообщениях НЕ перезапускается;
 /// - `read` на сервер не отправляем — баннер чисто визуальный.
 class NotificationNotifier extends Notifier<BannerData?> {
@@ -135,16 +157,12 @@ class NotificationNotifier extends Notifier<BannerData?> {
   }) {
     if (!ref.read(notificationsEnabledProvider)) return;
 
-    // Баннер показываем только когда открыт какой-то чат.
-    final activeChatId = ref.read(activeChatIdProvider);
-    if (activeChatId == null) return;
-
-    // Сообщение из открытого чата — пользователь и так его видит.
-    if (chatId == activeChatId) return;
-
     // Свои сообщения не уведомляем.
     final me = ref.read(clientIdProvider);
     if (me != null && from == me) return;
+
+    final activeChatId = ref.read(activeChatIdProvider);
+    final windowFocused = ref.read(windowFocusedProvider);
 
     final bannerText = _describe(
       text: text,
@@ -165,12 +183,33 @@ class NotificationNotifier extends Notifier<BannerData?> {
     // Название группы: сразу показываем фоллбек из chat_id (`grp:team` →
     // «team»), а если в локальной БД есть заданное участниками имя — ниже
     // подменяем его, не дожидаясь чтения из БД.
+    final groupName = isGroup ? _groupNameOf(chatId) : null;
+
+    // Системное уведомление macOS, когда окно не в фокусе/свёрнуто — для
+    // любого чата, включая открытый: пользователь окно сейчас не видит.
+    if (!windowFocused) {
+      unawaited(
+        SystemNotifications.show(
+          title: groupName != null ? '$groupName: $fromName' : fromName,
+          body: bannerText,
+          chatId: chatId,
+        ),
+      );
+    }
+
+    // Старое правило: баннер показываем только когда открыт какой-то чат
+    // (в списке чатов и настройках — не показываем и не копим).
+    if (activeChatId == null) return;
+
+    // Сообщение из открытого чата — пользователь и так его видит.
+    if (chatId == activeChatId) return;
+
     state = BannerData(
       chatId: chatId,
       from: from,
       fromName: fromName,
       text: bannerText,
-      groupName: isGroup ? _groupNameOf(chatId) : null,
+      groupName: groupName,
     );
 
     // Участников и название группы подтягиваем из локальной БД (если чат

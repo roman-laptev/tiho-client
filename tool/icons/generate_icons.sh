@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Генерация иконок приложения «Тихий» для Android и Linux из исходника 1024x1024.
 # Требования: ImageMagick 7 (`magick`), python3 + Pillow (для монохромного слоя Android 13+).
+# Для macOS-иконок (AppIcon.appiconset) есть отдельный скрипт generate_macos_icons.sh (sips).
 # Запуск из каталога client/: bash tool/icons/generate_icons.sh
 set -euo pipefail
 

@@ -1,11 +1,21 @@
 # Установка клиента «Тихий» (tiho-client)
 
-Клиент — отдельное приложение (Flutter) для Linux x64 и Android. Самодостаточен:
-адрес сервера и токен вводятся на экране входа при первом запуске. Сервер
-`tiho-server` и бот `tiho-bot` устанавливаются отдельно — без сервера клиент
-запустится, но подключиться будет некуда.
+Клиент — отдельное приложение (Flutter) для Linux x64, Android и macOS.
+Самодостаточен: адрес сервера и токен вводятся на экране входа при первом
+запуске. Сервер `tiho-server` и бот `tiho-bot` устанавливаются отдельно — без
+сервера клиент запустится, но подключиться будет некуда.
 
 ## Требования
+
+### macOS
+
+- macOS 12 Monterey или новее (arm64 или x86_64)
+- полный Xcode из App Store (одних Command Line Tools недостаточно для сборки
+  macOS-приложений Flutter) + `sudo xcodebuild -runFirstLaunch`
+- Flutter 3.50+ (Dart 3.14+)
+- CocoaPods (`brew install cocoapods`) — обязателен, пока плагин
+  `flutter_secure_storage_macos` не поддерживает Swift Package Manager
+- опционально: `ffmpeg` (превью видео; без него на macOS используется Quick Look)
 
 ### Linux
 
@@ -22,6 +32,57 @@
 - Android 7.0+ (API 24)
 - сервер доступен по сети (адрес вида `ws://<host>:8080/ws`)
 - разрешение на установку APK из неизвестных источников
+
+## Сборка и установка (macOS)
+
+Готового `.dmg` в релизе пока нет — приложение собирается из исходников:
+
+    cd tiho-client
+    bash tool/build_macos.sh
+
+Или вручную (если `xcode-select` указывает на Command Line Tools, задайте
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`):
+
+    flutter pub get
+    flutter build macos --release
+
+Готовый бандл лежит в
+`build/macos/Build/Products/Release/tiho_client.app`. Его можно запустить
+двойным кликом или скопировать в `/Applications`:
+
+    cp -R build/macos/Build/Products/Release/tiho_client.app /Applications/Тихий.app
+    open "/Applications/Тихий.app"
+
+Для запуска из исходников в режиме разработки:
+
+    flutter run -d macos
+
+Без сертификата Apple Developer приложение подписывается ad-hoc
+(`Sign to Run Locally`) — этого достаточно для локального запуска. Для
+распространения на другие Mac понадобится Developer ID-сертификат и нотаризация.
+
+Первый запуск может потребовать разрешения на входящие сетевые соединения
+(для отладки/Flutter DevTools) и доступа к локальной сети, если сервер
+находится в той же Wi-Fi/локальной сети.
+
+Особенности macOS-версии:
+
+- App Sandbox включён; исходящая сеть (`network.client`) и доступ к выбранным
+  пользователем файлам разрешены через `macos/Runner/*.entitlements`;
+- токен и ключ шифрования локальной БД (SQLCipher) хранятся в Keychain
+  (обычная связка ключей macOS, `useDataProtectionKeyChain: false`, чтобы
+  работала ad-hoc подпись);
+- локальная БД — в контейнере приложения:
+  `~/Library/Containers/com.example.messengerClient/Data/Documents/messenger_<client_id>.sqlite`;
+- видео воспроизводится встроенным `video_player` (AVFoundation); при ошибке
+  плеера показывается кнопка «Открыть в плеере»;
+- превью видео генерируется через `ffmpeg`, а при его отсутствии — через
+  Quick Look (`qlmanage` + `sips`);
+- ATS (App Transport Security) отключён намеренно (`NSAllowsArbitraryLoads`):
+  адрес сервера задаёт пользователь, допустим `ws://` без TLS; переписка
+  защищена E2E (libsignal), медиа — AES-256-GCM;
+- иконка приложения генерируется скриптом
+  `bash tool/icons/generate_macos_icons.sh` (нужен только `sips` из macOS).
 
 ## Установка (Linux)
 
@@ -82,6 +143,8 @@ APK из этого же репозитория (с той же подписью
 
 - Linux: меню приложений → «Тихий» или `/opt/tiho-client/tiho-client`.
 - Android: иконка «Тихий».
+- macOS: `open build/macos/Build/Products/Release/tiho_client.app` или
+  скопированное в `/Applications` приложение «Тихий».
 
 На экране входа:
 
@@ -105,6 +168,7 @@ libsecret на Linux, keystore на Android), дальше вход автома
 - Linux: скачайте `install.sh` из нового релиза и запустите `sudo ./install.sh` —
   бандл заменяется целиком, ярлык обновляется, ваши БД и настройки не трогаются.
 - Android: установите новый APK поверх старого (`adb install -r ...`).
+- macOS: пересоберите `flutter build macos --release` и замените `.app`.
 
 ## Удаление
 
@@ -119,6 +183,11 @@ Linux (системная установка):
 `~/.local/opt/tiho-client` и `~/.local/share/applications/tiho-client.desktop`.
 
 Android: удалите приложение обычным способом.
+
+macOS: удалите приложение из `/Applications`. Данные (если нужно удалить и
+переписку): удалите контейнер
+`~/Library/Containers/com.example.messengerClient/` и записи в связке ключей
+(Keychain) для `com.example.messengerClient`.
 
 ## Troubleshooting
 
@@ -135,6 +204,11 @@ Android: удалите приложение обычным способом.
 | Файлы не открываются во внешнем приложении | установите `libglib2.0-bin` (команда `gio`) |
 | Android: установка APK отклонена | разрешите установку из неизвестных источников; при обновлении поверх старой версии должна быть та же подпись |
 | Нет истории после переустановки сервера | история только локально на устройстве; при выборе профиля «по серверу» и другом адресе появляется другая локальная БД |
+| macOS: `xcodebuild` не найден или сборка падает на Xcode | установите полный Xcode из App Store и выполните `sudo xcodebuild -runFirstLaunch`; одних Command Line Tools недостаточно |
+| macOS: ошибка CocoaPods при сборке | установите CocoaPods (`brew install cocoapods`); он обязателен для `flutter_secure_storage_macos` |
+| macOS: `-34018 A required entitlement is not present` | не включайте `keychain-access-groups`/Data Protection Keychain без provisioning profile; в проекте уже используется обычная связка ключей (`appSecureStorage` в `lib/data/db_crypto.dart`) |
+| macOS: не открываются медиа/аватарки/ключи | нажмите «Разрешить» в запросе доступа к локальной сети или проверьте доступность `http://<host>:8080` |
+| macOS: видео не воспроизводится встроенно | проверьте, что используется `video_player_avfoundation` (macOS) и файл не повреждён; как запасной вариант — «Открыть в плеере» |
 
 ## Смежные компоненты
 

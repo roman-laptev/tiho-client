@@ -5,8 +5,6 @@ import 'package:drift/native.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-
 import '../services/server_config.dart';
 
 import 'db_crypto.dart';
@@ -818,7 +816,7 @@ LazyDatabase _openConnection(String dbKey) {
     final dir = await getApplicationDocumentsDirectory();
     final file = File(p.join(dir.path, dbFileName(dbKey)));
     // Ключ SQLCipher читается из secure storage (инвариант 4).
-    final key = await loadOrCreateDbKey(const FlutterSecureStorage());
+    final key = await loadOrCreateDbKey(appSecureStorage);
     return NativeDatabase.createInBackground(
       file,
       setup: (db) {
