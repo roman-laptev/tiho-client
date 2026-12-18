@@ -7,6 +7,7 @@ import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -52,15 +53,22 @@ import 'chat_list_screen.dart'
 import 'image_full_screen.dart';
 import 'video_bubble.dart';
 
-const _darkBg = Color(0xFF18191D);
-const _darkInputBg = Color(0xFF282E33);
-const _darkMsgBg = Color(0xFF2A2F33);
+// Тёмная палитра «как в Telegram Night»: фон переписки темнее списка
+// чатов (#212121), пузыри и поле ввода — на ступень светлее.
+const _darkBg = Color(0xFF181818);
+const _darkInputBg = Color(0xFF2C2C2C);
+const _darkMsgBg = Color(0xFF2C2C2C);
 const _darkMsgText = Color(0xFFF5F5F5);
-const _darkTime = Color(0xFF737F87);
-const _darkPreview = Color(0xFF7A808A);
+const _darkTime = Color(0xFF8A8A8E);
+const _darkPreview = Color(0xFF8A8A8E);
 const _darkCheck = Color(0xFF40E6C5);
 const _darkReactionOwn = Color(0xFF50D4C3);
 const _darkReactionOther = Color(0xFF254949);
+
+/// Прозрачность подложки панели ввода: лента сообщений прокручивается под
+/// панелью и под прозрачным системным навбаром и просвечивает сквозь неё
+/// (как в Telegram).
+const _composerAlpha = 0.55;
 
 final _urlRegex = RegExp(r'https?://[^\s]+');
 
@@ -105,6 +113,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
   Message? _replyTo;
   bool _uploading = false;
   bool _showScrollDown = false;
+
+  /// Ключ панели ввода: по нему после раскладки узнаём её высоту (нужна для
+  /// нижнего отступа ленты сообщений).
+  final GlobalKey _composerKey = GlobalKey();
+  double _composerHeight = 0;
+
+  /// Ключ ленты сообщений: по нему узнаём высоту ленты, чтобы понять, какая
+  /// её часть перекрыта панелью ввода (см. _visibleAreaFraction).
+  final GlobalKey _feedKey = GlobalKey();
 
   /// Когда последний раз отправляли кадр `typing` (мс). Троттлинг: не чаще
   /// раза в [_typingIntervalSec] секунд, чтобы не жечь лимит сервера.
@@ -278,10 +295,38 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     } catch (_) {}
   }
 
+  /// Высоту панели ввода измеряем после раскладки: она зависит от шрифта,
+  /// числа строк поля и наличия блока «В ответ», а ленте нужен нижний отступ
+  /// ровно на эту высоту.
+  void _syncComposerHeight() {
+    if (!mounted) return;
+    final box = _composerKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final h = box.size.height;
+    if ((h - _composerHeight).abs() < 0.5) return;
+    setState(() => _composerHeight = h);
+  }
+
+  /// Доля высоты ленты, реально видимая над панелью ввода (0..1): лента
+  /// прокручивается под панелью, поэтому «видимым» считаем только то, что
+  /// выше неё.
+  double _visibleAreaFraction() {
+    final box = _feedKey.currentContext?.findRenderObject() as RenderBox?;
+    final feedHeight = (box != null && box.hasSize) ? box.size.height : 0.0;
+    if (feedHeight <= 0 || _composerHeight <= 0) return 1.0;
+    return ((feedHeight - _composerHeight) / feedHeight).clamp(0.05, 1.0);
+  }
+
   void _onPositionsChanged() {
     if (!_didInitialScroll) return;
 
-    final visible = _positionsListener.itemPositions.value;
+    // Часть элементов ленты перекрыта панелью ввода — такие позиции не
+    // считаем видимыми (иначе кнопка «вниз» пропадала бы, а непрочитанные
+    // помечались бы прочитанными, пока сообщение закрыто панелью).
+    final limit = _visibleAreaFraction();
+    final visible = _positionsListener.itemPositions.value
+        .where((p) => p.itemTrailingEdge > 0 && p.itemLeadingEdge < limit)
+        .toList(growable: false);
     if (visible.isEmpty) return;
 
     // Показывать ли кнопку «вниз»: если последний item не виден.
@@ -1411,37 +1456,111 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
         .map((r) => r.emoji)
         .firstOrNull;
 
-    return Padding(
-      padding: const EdgeInsets.only(top: 4),
-      child: Wrap(
-        spacing: 4,
-        children: [
-          for (final e in counts.entries)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? (e.key == myEmoji ? _darkReactionOwn : _darkReactionOther)
-                    : (e.key == myEmoji
-                          ? Colors.blue.withValues(alpha: 0.2)
-                          : Colors.black12),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: e.key == myEmoji
-                      ? Colors.blue
-                      : Colors.grey.withValues(alpha: 0.3),
-                ),
+    return Wrap(
+      spacing: 4,
+      children: [
+        for (final e in counts.entries)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: isDark
+                  ? (e.key == myEmoji ? _darkReactionOwn : _darkReactionOther)
+                  : (e.key == myEmoji
+                        ? Colors.blue.withValues(alpha: 0.2)
+                        : Colors.black12),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: e.key == myEmoji
+                    ? Colors.blue
+                    : Colors.grey.withValues(alpha: 0.3),
               ),
-              child: Text(
-                '${e.key} ${e.value}',
-                style: TextStyle(
-                  fontSize: 14,
-                  color: isDark ? _darkMsgText : null,
+            ),
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  // Эмодзи крупнее цифры: глиф эмодзи занимает ~85% кегля,
+                  // поэтому 20 читается примерно как текст 24, а подпись-счётчик
+                  // остаётся мелкой. По высоте чип (~28 px) ровен иконкам
+                  // статуса в той же строке.
+                  TextSpan(text: e.key, style: const TextStyle(fontSize: 20)),
+                  TextSpan(
+                    text: ' ${e.value}',
+                    style: const TextStyle(fontSize: 15),
+                  ),
+                ],
+              ),
+              style: TextStyle(color: isDark ? _darkMsgText : null),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Нижняя строка пузыря: реакции (эмодзи) слева, затем имя отправителя,
+  /// время и статусы — всегда у правого края пузыря, независимо от того,
+  /// входящее это сообщение или исходящее.
+  Widget _messageFooter({
+    required Message m,
+    required bool isMine,
+    required bool isDark,
+    required String time,
+    required String senderName,
+    required List<Reaction> reactions,
+  }) {
+    final metaStyle = TextStyle(color: isDark ? _darkTime : null, fontSize: 20);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        // Реакции стоят слева от имени и времени, а не отдельной строкой
+        // над ними. Flexible нужен, чтобы много чипов не переполнило строку:
+        // Wrap внутри перенесёт их на вторую строку.
+        if (reactions.isNotEmpty) ...[
+          Flexible(child: _reactionsRow(reactions, isDark)),
+          const SizedBox(width: 6),
+        ],
+        // Имя обрезаем многоточием, а время и дату — никогда: они должны
+        // быть видны всегда.
+        if (!isMine) ...[
+          Flexible(
+            child: Text(
+              senderName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: metaStyle,
+            ),
+          ),
+          Text(', ', style: metaStyle),
+        ],
+        Text(time, maxLines: 1, softWrap: false, style: metaStyle),
+        if (isMine) ...[
+          const SizedBox(width: 4),
+          // Отмена недоставленного сообщения (PROTOCOL.md §4.5): иконка
+          // «мусор» левее иконки статуса, только пока сообщение не ушло
+          // получателю.
+          if (m.status == 'pending' ||
+              m.status == 'queued' ||
+              m.status == 'waiting_keys')
+            GestureDetector(
+              onTap: () => ref
+                  .read(outboxProvider.notifier)
+                  .cancel(chatId: m.chatId, clientMsgId: m.clientMsgId),
+              child: Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Icon(
+                  Icons.delete_outline,
+                  size: 28,
+                  color: isDark ? _darkTime : null,
                 ),
               ),
             ),
+          Icon(
+            _statusIcon(m.status),
+            size: 28,
+            color: isDark ? _darkCheck : null,
+          ),
         ],
-      ),
+      ],
     );
   }
 
@@ -1556,6 +1675,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
       profiles,
       isGroup: isGroup,
     );
+
+    // Высоту панели ввода измеряем после раскладки: она нужна ленте как
+    // нижний отступ, чтобы последнее сообщение оставалось над панелью.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncComposerHeight());
 
     return Scaffold(
       backgroundColor: isDark ? _darkBg : null,
@@ -1683,6 +1806,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
             _securityNoticeBanner(isDark),
           Expanded(
             child: Stack(
+              // Ключ ленты: по нему считаем видимую часть (см. _visibleAreaFraction).
+              key: _feedKey,
               children: [
                 messagesAsync.when(
                   loading: () =>
@@ -1696,6 +1821,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                       key: ValueKey(widget.chatId),
                       itemScrollController: _scrollController,
                       itemPositionsListener: _positionsListener,
+                      // Нижний отступ = высота панели ввода: последнее сообщение
+                      // остаётся над панелью, остальные прокручиваются под ней.
+                      padding: EdgeInsets.only(bottom: _composerHeight),
                       itemCount: list.length,
                       itemBuilder: (context, i) {
                         final m = list[i];
@@ -1731,79 +1859,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                               _buildMessageText(m.payload, isDark),
                             if (m.payload.isNotEmpty && m.enc != 'pending_key')
                               _previewBlock(m.payload, isDark),
-                            if (msgReactions.isNotEmpty)
-                              _reactionsRow(msgReactions, isDark),
-                            const SizedBox(height: 4),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                // Имя обрезаем многоточием, а время и дату —
-                                // никогда: они должны быть видны всегда.
-                                if (!isMine) ...[
-                                  Flexible(
-                                    child: Text(
-                                      displayNameOf(profiles, m.from),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: isDark ? _darkTime : null,
-                                        fontSize: 20,
-                                      ),
-                                    ),
-                                  ),
-                                  Text(
-                                    ', ',
-                                    style: TextStyle(
-                                      color: isDark ? _darkTime : null,
-                                      fontSize: 20,
-                                    ),
-                                  ),
-                                ],
-                                Text(
-                                  time,
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  style: TextStyle(
-                                    color: isDark ? _darkTime : null,
-                                    fontSize: 20,
-                                  ),
-                                ),
-                                if (isMine) ...[
-                                  const SizedBox(width: 4),
-                                  // Отмена недоставленного сообщения
-                                  // (PROTOCOL.md §4.5): иконка «мусор» левее
-                                  // иконки статуса, только пока сообщение
-                                  // не ушло получателю.
-                                  if (m.status == 'pending' ||
-                                      m.status == 'queued' ||
-                                      m.status == 'waiting_keys')
-                                    GestureDetector(
-                                      onTap: () => ref
-                                          .read(outboxProvider.notifier)
-                                          .cancel(
-                                            chatId: m.chatId,
-                                            clientMsgId: m.clientMsgId,
-                                          ),
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(
-                                          right: 4,
-                                        ),
-                                        child: Icon(
-                                          Icons.delete_outline,
-                                          size: 28,
-                                          color: isDark ? _darkTime : null,
-                                        ),
-                                      ),
-                                    ),
-                                  Icon(
-                                    _statusIcon(m.status),
-                                    size: 28,
-                                    color: isDark ? _darkCheck : null,
-                                  ),
-                                ],
-                              ],
-                            ),
                           ],
+                        );
+
+                        // Нижняя строка пузыря: реакции слева, имя и время —
+                        // всегда справа (см. _BubbleLayout).
+                        final footer = _messageFooter(
+                          m: m,
+                          isMine: isMine,
+                          isDark: isDark,
+                          time: time,
+                          senderName: displayNameOf(profiles, m.from),
+                          reactions: msgReactions,
                         );
 
                         final bubble = Container(
@@ -1815,7 +1882,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                                 ? null
                                 : Border.all(color: Colors.black12),
                           ),
-                          child: content,
+                          // Ширина пузыря = max(контент, нижняя строка),
+                          // поэтому у коротких сообщений реакции и имя со
+                          // временем сами расширяют пузырь вправо.
+                          child: _BubbleLayout(
+                            alignContentRight: isMine,
+                            children: [content, footer],
+                          ),
                         );
 
                         // Отступ «пустой» стороны баббла — доля ширины экрана
@@ -1857,7 +1930,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                 if (_showScrollDown)
                   Positioned(
                     right: 16,
-                    bottom: 16,
+                    // Кнопка «вниз» — над панелью ввода, а не под ней.
+                    bottom: _composerHeight + 16,
                     child: FloatingActionButton.small(
                       heroTag: 'scrollDown',
                       backgroundColor: isDark
@@ -1868,99 +1942,144 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                       child: const Icon(Icons.arrow_downward),
                     ),
                   ),
+                // Панель ввода поверх ленты: полупрозрачная подложка (фон
+                // чата с прозрачностью), поэтому при прокрутке сообщения
+                // просвечивают сквозь неё и под системным навбаром.
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: KeyedSubtree(
+                    key: _composerKey,
+                    child: Container(
+                      color:
+                          (isDark
+                                  ? _darkBg
+                                  : Theme.of(context).scaffoldBackgroundColor)
+                              .withValues(alpha: _composerAlpha),
+                      child: SafeArea(
+                        top: false,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            // Блок «В ответ» — внутри панели, над полем ввода.
+                            if (_replyTo != null)
+                              Container(
+                                color: isDark ? _darkMsgBg : Colors.black12,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'В ответ ${displayNameOf(profiles, _replyTo!.from)}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 18,
+                                              fontWeight: FontWeight.bold,
+                                              color: isDark
+                                                  ? _darkMsgText
+                                                  : null,
+                                            ),
+                                          ),
+                                          Text(
+                                            _replyPreview(_replyTo!),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 16,
+                                              color: isDark
+                                                  ? _darkTime
+                                                  : Colors.black54,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.close),
+                                      onPressed: () =>
+                                          setState(() => _replyTo = null),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  IconButton(
+                                    icon: _uploading
+                                        ? const SizedBox(
+                                            width: 20,
+                                            height: 20,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.attach_file,
+                                            size: 28,
+                                          ),
+                                    onPressed: _uploading
+                                        ? null
+                                        : _pickAndSendMedia,
+                                    tooltip: 'Прикрепить',
+                                  ),
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _controller,
+                                      focusNode: _focusNode,
+                                      keyboardType: TextInputType.multiline,
+                                      textInputAction: TextInputAction.newline,
+                                      onChanged: _maybeSendTyping,
+                                      minLines: 1,
+                                      maxLines: 6,
+                                      style: TextStyle(
+                                        color: isDark ? _darkMsgText : null,
+                                        fontSize: 20,
+                                      ),
+                                      decoration: InputDecoration(
+                                        hintText: 'Сообщение',
+                                        hintStyle: const TextStyle(
+                                          fontSize: 20,
+                                        ),
+                                        filled: isDark,
+                                        fillColor: isDark ? _darkInputBg : null,
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                          borderSide: isDark
+                                              ? BorderSide.none
+                                              : const BorderSide(),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  IconButton.filled(
+                                    icon: const Icon(Icons.send, size: 32),
+                                    onPressed: _send,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ],
-            ),
-          ),
-          if (_replyTo != null)
-            Container(
-              color: isDark ? _darkMsgBg : Colors.black12,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'В ответ ${displayNameOf(profiles, _replyTo!.from)}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: isDark ? _darkMsgText : null,
-                          ),
-                        ),
-                        Text(
-                          _replyPreview(_replyTo!),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 16,
-                            color: isDark ? _darkTime : Colors.black54,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close),
-                    onPressed: () => setState(() => _replyTo = null),
-                  ),
-                ],
-              ),
-            ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  IconButton(
-                    icon: _uploading
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.attach_file, size: 28),
-                    onPressed: _uploading ? null : _pickAndSendMedia,
-                    tooltip: 'Прикрепить',
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _controller,
-                      focusNode: _focusNode,
-                      keyboardType: TextInputType.multiline,
-                      textInputAction: TextInputAction.newline,
-                      onChanged: _maybeSendTyping,
-                      minLines: 1,
-                      maxLines: 6,
-                      style: TextStyle(
-                        color: isDark ? _darkMsgText : null,
-                        fontSize: 20,
-                      ),
-                      decoration: InputDecoration(
-                        hintText: 'Сообщение',
-                        hintStyle: const TextStyle(fontSize: 20),
-                        filled: isDark,
-                        fillColor: isDark ? _darkInputBg : null,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: isDark
-                              ? BorderSide.none
-                              : const BorderSide(),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    icon: const Icon(Icons.send, size: 32),
-                    onPressed: _send,
-                  ),
-                ],
-              ),
             ),
           ),
         ],
@@ -2553,5 +2672,101 @@ class _LinkRecognizer extends TapGestureRecognizer {
         await launchUrl(uri, mode: LaunchMode.externalApplication);
       }
     };
+  }
+}
+
+/// Раскладка содержимого пузыря сообщения: сверху контент, снизу нижняя
+/// строка (реакции + имя/время/статусы).
+///
+/// Обычный Column не умеет прижать нижнюю строку к правому краю пузыря, когда
+/// ширина пузыря определяется контентом, а IntrinsicWidth здесь ломает медиа
+/// (фото и видео). Поэтому дети меряются теми же свободными ограничениями,
+/// что давал Column, а ширина пузыря считается как max(контент, нижняя
+/// строка): у коротких сообщений чипы реакций и имя со временем сами
+/// расширяют пузырь, при этом строка всегда стоит у его правого края.
+class _BubbleLayout extends MultiChildRenderObjectWidget {
+  const _BubbleLayout({
+    required this.alignContentRight,
+    required super.children,
+  });
+
+  /// true для исходящих: контент прижат вправо (как раньше у Column с
+  /// crossAxisAlignment.end), у входящих контент остаётся слева.
+  final bool alignContentRight;
+
+  @override
+  _RenderBubbleLayout createRenderObject(BuildContext context) =>
+      _RenderBubbleLayout(alignContentRight: alignContentRight);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderBubbleLayout renderObject,
+  ) {
+    renderObject.alignContentRight = alignContentRight;
+  }
+}
+
+class _BubbleParentData extends ContainerBoxParentData<RenderBox> {}
+
+/// Рендер-объект для [_BubbleLayout]: два ребёнка — контент и нижняя строка.
+class _RenderBubbleLayout extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _BubbleParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _BubbleParentData> {
+  _RenderBubbleLayout({required bool alignContentRight})
+    : _alignContentRight = alignContentRight;
+
+  /// Отступ между контентом и нижней строкой (бывший SizedBox(height: 4)).
+  static const double _footerGap = 4;
+
+  bool _alignContentRight;
+
+  set alignContentRight(bool value) {
+    if (value == _alignContentRight) return;
+    _alignContentRight = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _BubbleParentData) {
+      child.parentData = _BubbleParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final content = firstChild!;
+    final footer = childAfter(content)!;
+    // Контент и строка меряются свободными ограничениями — ровно так же, как
+    // их мерял Column, поэтому медиа и карточки превью не меняют размер.
+    content.layout(constraints.loosen(), parentUsesSize: true);
+    footer.layout(constraints.loosen(), parentUsesSize: true);
+
+    final width = content.size.width > footer.size.width
+        ? content.size.width
+        : footer.size.width;
+    final height = content.size.height + _footerGap + footer.size.height;
+    size = constraints.constrain(Size(width, height));
+
+    (content.parentData! as _BubbleParentData).offset = Offset(
+      _alignContentRight ? size.width - content.size.width : 0,
+      0,
+    );
+    (footer.parentData! as _BubbleParentData).offset = Offset(
+      size.width - footer.size.width,
+      content.size.height + _footerGap,
+    );
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    return defaultHitTestChildren(result, position: position);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    defaultPaint(context, offset);
   }
 }

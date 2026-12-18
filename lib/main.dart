@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:libsignal/libsignal.dart';
 import 'package:window_manager/window_manager.dart';
@@ -76,35 +77,81 @@ class MessengerApp extends ConsumerWidget {
       // Наблюдатель роутов: ChatScreen по нему понимает, виден он или перекрыт.
       navigatorObservers: [routeObserver],
       themeMode: themeMode,
-      theme: _lightTheme(),
-      darkTheme: _darkTheme(),
+      theme: _lightTheme(fontScale.factor),
+      darkTheme: _darkTheme(fontScale.factor),
       builder: (context, child) {
-        return MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: TextScaler.linear(fontScale.factor)),
-          child: child ?? const SizedBox.shrink(),
+        // Стиль системных панелей задаём здесь, поверх всего приложения:
+        // AppBar перекрывает только свойства статус-бара, а свойства
+        // навигационной панели Framework берёт из этой области
+        // (RenderView._updateSystemChrome).
+        final brightness = Theme.of(context).brightness;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: _systemUiOverlayStyle(brightness),
+          child: MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(fontScale.factor)),
+            child: child ?? const SizedBox.shrink(),
+          ),
         );
       },
       home: const _Root(),
     );
   }
 
-  ThemeData _lightTheme() {
-    return ThemeData(colorSchemeSeed: Colors.blue, useMaterial3: true);
+  ThemeData _lightTheme(double fontFactor) {
+    return ThemeData(
+      colorSchemeSeed: Colors.blue,
+      useMaterial3: true,
+      appBarTheme: _appBarTheme(fontFactor),
+    );
   }
 
-  ThemeData _darkTheme() {
+  ThemeData _darkTheme(double fontFactor) {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
-      scaffoldBackgroundColor: const Color(0xFF282E33),
+      // Тёмная палитра «как в Telegram Night»: фон #212121 (см. также
+      // _darkBg в chat_list_screen.dart).
+      scaffoldBackgroundColor: const Color(0xFF212121),
       colorScheme: const ColorScheme.dark(
-        surface: Color(0xFF282E33),
+        surface: Color(0xFF212121),
         primary: Color(0xFF40E6C5),
       ),
+      appBarTheme: _appBarTheme(fontFactor),
     );
   }
+
+  /// Шапка растёт вместе со шрифтом: в заголовках с двумя строками (список
+  /// чатов: имя + адрес сервера, чат: имя + статус) текст переполняет
+  /// стандартные 56 px и даёт «bottom overflowed». Ниже 56 px не сжимаем —
+  /// иначе перестают помещаться иконки.
+  AppBarTheme _appBarTheme(double fontFactor) {
+    return AppBarTheme(toolbarHeight: fontFactor > 1 ? 56 * fontFactor : 56);
+  }
+}
+
+/// Стиль системных панелей Android. Навбар делаем полностью прозрачным
+/// (как в Telegram): на Android 10+ система по умолчанию рисует за
+/// 3-кнопочной навигацией серую полупрозрачную подложку контраста — её
+/// отключает `systemNavigationBarContrastEnforced: false`. Иконки — по
+/// яркости темы: тёмные на светлой, светлые на тёмной.
+SystemUiOverlayStyle _systemUiOverlayStyle(Brightness brightness) {
+  final isDark = brightness == Brightness.dark;
+  return SystemUiOverlayStyle(
+    // Статус-бар: прозрачный, иконки — как у AppBar по умолчанию.
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+    // iOS: яркость текста статус-бара задаётся «наоборот».
+    statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+    // Навигационная панель (Домой/Назад/Обзор): без фона и разделителя.
+    systemNavigationBarColor: Colors.transparent,
+    systemNavigationBarDividerColor: Colors.transparent,
+    systemNavigationBarIconBrightness: isDark
+        ? Brightness.light
+        : Brightness.dark,
+    systemNavigationBarContrastEnforced: false,
+  );
 }
 
 void _openChatFromNotification(String chatId) {

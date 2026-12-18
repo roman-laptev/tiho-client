@@ -43,9 +43,10 @@ final readHwmProvider = StreamProvider.family<List<ReadHwmData>, String>((
   return db.watchReadHwm(chatId);
 });
 
-const _darkBg = Color(0xFF282E33);
+// Тёмная палитра «как в Telegram Night»: фон списка #212121.
+const _darkBg = Color(0xFF212121);
 const _darkName = Color(0xFFF5F5F5);
-const _darkPreview = Color(0xFF7A808A);
+const _darkPreview = Color(0xFF8A8A8E);
 const _darkTyping = Color(0xFF40E6C5);
 
 class ChatListScreen extends ConsumerStatefulWidget {
@@ -316,48 +317,55 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
 
     // Высота строки ListTile ограничена, поэтому колонку сжимаем по
     // содержимому (mainAxisSize.min) и не даём ей переполниться.
+    // На Linux ListTile ограничивает trailing высотой 48 px (compact-плотность),
+    // и при крупном шрифте колонка не влезает на пару пикселей — FittedBox
+    // пропорционально поджимает её только при нехватке места.
     // Место под кружок резервируем ВСЕГДА (даже когда непрочитанных нет),
     // иначе при появлении бейджа время прыгает вверх.
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        if (timeText.isNotEmpty)
-          Text(
-            timeText,
-            style: timeStyle,
-            maxLines: 1,
-            overflow: TextOverflow.clip,
-          ),
-        const SizedBox(height: 2),
-        // Кружок с числом непрочитанных. Размер фиксирован, чтобы
-        // при однозначном числе форма оставалась круглой.
-        SizedBox(
-          width: 22,
-          height: 22,
-          child: unread > 0
-              ? Container(
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF40E6C5) : Colors.blue,
-                    shape: BoxShape.circle,
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    unread > 99 ? '99+' : '$unread',
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    style: TextStyle(
-                      fontSize: unread > 99 ? 10 : 13,
-                      height: 1.0,
-                      fontWeight: FontWeight.w600,
-                      color: isDark ? Colors.black : Colors.white,
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerRight,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          if (timeText.isNotEmpty)
+            Text(
+              timeText,
+              style: timeStyle,
+              maxLines: 1,
+              overflow: TextOverflow.clip,
+            ),
+          const SizedBox(height: 2),
+          // Кружок с числом непрочитанных. Размер фиксирован, чтобы
+          // при однозначном числе форма оставалась круглой.
+          SizedBox(
+            width: 22,
+            height: 22,
+            child: unread > 0
+                ? Container(
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF40E6C5) : Colors.blue,
+                      shape: BoxShape.circle,
                     ),
-                  ),
-                )
-              : null,
-        ),
-      ],
+                    alignment: Alignment.center,
+                    child: Text(
+                      unread > 99 ? '99+' : '$unread',
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: unread > 99 ? 10 : 13,
+                        height: 1.0,
+                        fontWeight: FontWeight.w600,
+                        color: isDark ? Colors.black : Colors.white,
+                      ),
+                    ),
+                  )
+                : null,
+          ),
+        ],
+      ),
     );
   }
 

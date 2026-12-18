@@ -22,7 +22,7 @@ class InAppBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final bg = isDark ? const Color(0xFF3A4149) : Colors.white;
+    final bg = isDark ? const Color(0xFF2F2F2F) : Colors.white;
     final fg = isDark ? const Color(0xFFF5F5F5) : const Color(0xFF1F2328);
 
     return SafeArea(

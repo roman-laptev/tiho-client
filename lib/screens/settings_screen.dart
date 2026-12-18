@@ -48,10 +48,9 @@ class SettingsScreen extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: SegmentedButton<FontScale>(
-              segments: const [
-                ButtonSegment(value: FontScale.small, label: Text('Мелкий')),
-                ButtonSegment(value: FontScale.medium, label: Text('Обычный')),
-                ButtonSegment(value: FontScale.large, label: Text('Крупный')),
+              segments: [
+                for (final s in FontScale.values)
+                  ButtonSegment(value: s, label: Text(s.label)),
               ],
               selected: {fontScale},
               onSelectionChanged: (s) {

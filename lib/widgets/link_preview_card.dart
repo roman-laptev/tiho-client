@@ -35,7 +35,7 @@ class LinkPreviewCard extends StatelessWidget {
     final subColor = isDark ? Colors.white70 : Colors.black54;
     final siteColor = isDark ? const Color(0xFF40E6C5) : Colors.blue;
     // Цвет вертикальной линии цитаты — как у reply-блока.
-    final quoteColor = isDark ? const Color(0xFF737F87) : Colors.black54;
+    final quoteColor = isDark ? const Color(0xFF8A8A8E) : Colors.black54;
 
     final host = Uri.tryParse(preview.url)?.host ?? '';
     final site = (preview.siteName?.isNotEmpty ?? false)
@@ -167,7 +167,7 @@ class LinkPreviewPrompt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bg = isDark ? const Color(0xFF1F2C34) : const Color(0xFFF0F2F5);
+    final bg = isDark ? const Color(0xFF202020) : const Color(0xFFF0F2F5);
     final color = isDark ? Colors.white70 : Colors.black54;
 
     return Container(

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -5,15 +6,37 @@ const String _kFontScaleKey = 'font_scale';
 
 enum FontScale { small, medium, large }
 
+/// Телефон (Android/iOS): экран в 2.5–3 раза уже десктопного окна, и те же
+/// логические пиксели выглядят крупнее. Для таких платформ шкала сдвинута
+/// вниз, чтобы даже «Крупный» не был избыточным.
+bool get _isMobilePlatform =>
+    defaultTargetPlatform == TargetPlatform.android ||
+    defaultTargetPlatform == TargetPlatform.iOS;
+
 extension FontScaleX on FontScale {
+  /// Коэффициент масштаба текста.
+  ///
+  /// Десктоп: 1.00 / 1.15 / 1.30 — «Средний» (1.15) совпадает с привычным
+  /// размером Telegram Desktop.
+  /// Телефон: 0.65 / 0.75 / 0.85 — прежний «Мелкий» (0.85) стал «Крупным».
   double get factor {
+    if (_isMobilePlatform) {
+      switch (this) {
+        case FontScale.small:
+          return 0.65;
+        case FontScale.medium:
+          return 0.75;
+        case FontScale.large:
+          return 0.85;
+      }
+    }
     switch (this) {
       case FontScale.small:
-        return 0.85;
+        return 1.00;
       case FontScale.medium:
-        return 1.0;
-      case FontScale.large:
         return 1.15;
+      case FontScale.large:
+        return 1.30;
     }
   }
 
@@ -22,7 +45,7 @@ extension FontScaleX on FontScale {
       case FontScale.small:
         return 'Мелкий';
       case FontScale.medium:
-        return 'Обычный';
+        return 'Средний';
       case FontScale.large:
         return 'Крупный';
     }
@@ -58,5 +81,6 @@ class FontScaleNotifier extends Notifier<FontScale> {
   }
 }
 
-final fontScaleProvider =
-    NotifierProvider<FontScaleNotifier, FontScale>(FontScaleNotifier.new);
+final fontScaleProvider = NotifierProvider<FontScaleNotifier, FontScale>(
+  FontScaleNotifier.new,
+);
