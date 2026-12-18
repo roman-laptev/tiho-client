@@ -2305,6 +2305,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     setState(() => _uploading = true);
     final version = await AvatarService(
       token: token,
+      // Адрес выбранного на логине сервера (а не дефолтный 127.0.0.1).
+      baseUrl: ref.read(httpBaseProvider),
     ).upload(cropped, chatId: widget.chatId);
     if (!mounted) return;
     setState(() => _uploading = false);
