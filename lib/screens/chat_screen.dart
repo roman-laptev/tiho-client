@@ -351,7 +351,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     }
   }
 
+  /// Свой client_id: для выравнивания пузырей и подписей.
+  ///
+  /// Основной источник — [clientIdProvider] (живёт дольше auth-состояния:
+  /// остаётся валидным при вытеснении/обрыве/ошибке auth). Фолбэк на
+  /// authProvider — только пока clientId ещё не установлен.
   String _myId() {
+    final clientId = ref.read(clientIdProvider);
+    if (clientId != null && clientId.isNotEmpty) return clientId;
     return switch (ref.read(authProvider).value) {
       AuthAuthenticated(:final clientId) => clientId,
       _ => '',
@@ -1521,7 +1528,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
         ],
         // Имя обрезаем многоточием, а время и дату — никогда: они должны
         // быть видны всегда.
-        if (!isMine) ...[
+        if (!isMine && senderName.isNotEmpty) ...[
           Flexible(
             child: Text(
               senderName,

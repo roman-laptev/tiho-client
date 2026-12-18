@@ -239,6 +239,27 @@ class _RootState extends ConsumerState<_Root> {
       _BannerOverlay.instance.show(next);
     });
 
+    // Полноэкранные экраны «сессия завершена» (`_Root`: SupersededScreen,
+    // LoginScreen при выходе или ошибке входа) — это `home` MaterialApp, а
+    // чат и настройки открыты через Navigator.push поверх него. Поэтому при
+    // переходе из AuthAuthenticated в такое состояние сначала возвращаем
+    // стек к корню: экран вытеснения/логина перекрывает всё, включая
+    // открытый чат (раньше вытеснение с другого устройства в открытом чате
+    // никак не отображалось и в нём можно было продолжать писать).
+    ref.listen<AsyncValue<AuthState>>(authProvider, (prev, next) {
+      final wasAuthenticated = prev?.value is AuthAuthenticated;
+      final value = next.value;
+      final sessionEnded =
+          value is AuthSuperseded ||
+          value is AuthUnauthenticated ||
+          next.hasError;
+      if (!wasAuthenticated || !sessionEnded) return;
+      // Навигатор перестраиваем после кадра, чтобы не трогать дерево из build.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        navigatorKey.currentState?.popUntil((r) => r.isFirst);
+      });
+    });
+
     return auth.when(
       loading: () =>
           const Scaffold(body: Center(child: CircularProgressIndicator())),

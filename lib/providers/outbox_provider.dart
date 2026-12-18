@@ -108,6 +108,14 @@ class OutboxNotifier extends Notifier<void> {
     final clientMsgId = const Uuid().v4();
     final clientTs = DateTime.now().millisecondsSinceEpoch;
     final myId = _myClientId();
+    if (myId.isEmpty) {
+      // client_id ещё не известен (auth_ok не обработан): не создаём запись
+      // с from=''. Такую запись нечем исправить (эхо отправителю сервер не
+      // шлёт, msg_result меняет только seq/status), и она навсегда осталась
+      // бы в чате «входящей» без имени.
+      _log('send skipped: myId is empty chat=$chatId');
+      return;
+    }
     final replyToJson = replyTo != null ? jsonEncode(replyTo) : null;
     final forwardedJson = forwardedFrom != null
         ? jsonEncode(forwardedFrom)
@@ -641,7 +649,18 @@ class OutboxNotifier extends Notifier<void> {
     return ref.read(authTokenProvider);
   }
 
+  /// Свой client_id для локальных записей и E2E-адресации.
+  ///
+  /// Основной источник — [clientIdProvider]: он выставляется в начале
+  /// обработки `auth_ok` и НЕ сбрасывается при обрыве связи, вытеснении
+  /// (4409) или ошибке auth. `authProvider.value` в этих состояниях
+  /// (AsyncLoading/AsyncError/AuthSuperseded) уже не `AuthAuthenticated`
+  /// и раньше давал '', из-за чего сообщение сохранялось с `from = ''` и
+  /// показывалось в чате как входящее без имени (слева, «, дата»).
+  /// Фолбэк на authProvider — только пока clientId ещё не установлен.
   String _myClientId() {
+    final clientId = ref.read(clientIdProvider);
+    if (clientId != null && clientId.isNotEmpty) return clientId;
     final auth = ref.read(authProvider);
     return switch (auth.value) {
       AuthAuthenticated(:final clientId) => clientId,
