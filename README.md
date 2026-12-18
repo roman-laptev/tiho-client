@@ -8,8 +8,8 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
 
 ## Релизы
 
-Последний релиз: [v1.0.0](https://github.com/roman-laptev/tiho-client/releases/latest)
-— `tiho-client-1.0.0-linux-x64.tar.gz`, `tiho-client-1.0.0-android.apk`,
+Последний релиз: [v1.1.0](https://github.com/roman-laptev/tiho-client/releases/latest)
+— `tiho-client-1.1.0-linux-x64.tar.gz`, `tiho-client-1.1.0-android.apk`,
 `install.sh`, SHA256-суммы.
 
 Установка Linux-версии (x86_64):
@@ -19,7 +19,7 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
     sudo ./install.sh
 
 Android: скачайте APK из релиза и установите
-(`adb install -r tiho-client-1.0.0-android.apk`). Подробно —
+(`adb install -r tiho-client-1.1.0-android.apk`). Подробно —
 [INSTALL.md](INSTALL.md).
 
 ## Требования
