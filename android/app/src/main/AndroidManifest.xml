@@ -3,6 +3,11 @@
          добавляет его только в src/debug и src/profile, поэтому release-APK
          не мог открыть сокет и вход «зависал» на спиннере. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Собственные пуши на Android (без FCM): foreground service держит
+         WebSocket в фоне, системные уведомления показывает канал «Сообщения». -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -17,7 +22,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="standard"
+            android:launchMode="singleTop"
             android:taskAffinity=""
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
@@ -36,6 +41,12 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Foreground service держит сокет в фоне, пока приложение свёрнуто
+             (обычный dataSync-тип: сетевой обмен сообщениями). -->
+        <service
+            android:name=".TihoForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

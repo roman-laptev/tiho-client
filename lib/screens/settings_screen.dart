@@ -16,6 +16,7 @@ import '../services/avatar_service.dart';
 import '../services/history_service.dart';
 import '../services/link_preview_store.dart';
 import '../services/server_config.dart';
+import '../services/system_notifications.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -26,6 +27,9 @@ class SettingsScreen extends ConsumerWidget {
     final isDark = theme == ThemeMode.dark;
     final fontScale = ref.watch(fontScaleProvider);
     final notificationsOn = ref.watch(notificationsEnabledProvider);
+    final backgroundNotificationsOn = ref.watch(
+      backgroundNotificationsEnabledProvider,
+    );
     final smileysOn = ref.watch(smileysEnabledProvider);
     final photoQuality = ref.watch(photoQualityProvider);
     final stripExif = ref.watch(stripExifProvider);
@@ -72,6 +76,24 @@ class SettingsScreen extends ConsumerWidget {
             onChanged: (v) =>
                 ref.read(notificationsEnabledProvider.notifier).set(v),
           ),
+          // Фоновые уведомления — только Android (foreground service держит
+          // сокет живым, пока приложение свёрнуто).
+          if (SystemNotifications.isAndroid)
+            SwitchListTile(
+              title: const Text(
+                'Уведомления в фоне',
+                style: TextStyle(fontSize: 28),
+              ),
+              subtitle: const Text(
+                'Системные уведомления о новых сообщениях, когда приложение '
+                'свёрнуто',
+                style: TextStyle(fontSize: 16),
+              ),
+              value: backgroundNotificationsOn,
+              onChanged: (v) => ref
+                  .read(backgroundNotificationsEnabledProvider.notifier)
+                  .set(v),
+            ),
           const Divider(),
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 8),

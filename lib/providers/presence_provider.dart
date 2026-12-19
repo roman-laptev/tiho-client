@@ -43,10 +43,7 @@ class PresenceNotifier extends Notifier<Map<String, PresenceInfo>> {
       final online = frame['online'] as bool?;
       if (id == null || online == null) return;
       final lastSeen = (frame['last_seen'] as int?) ?? 0;
-      state = {
-        ...state,
-        id: PresenceInfo(online: online, lastSeen: lastSeen),
-      };
+      state = {...state, id: PresenceInfo(online: online, lastSeen: lastSeen)};
     });
     ref.onDispose(() => _sub?.cancel());
     return const {};
@@ -90,6 +87,28 @@ final presenceProvider =
     NotifierProvider<PresenceNotifier, Map<String, PresenceInfo>>(
       PresenceNotifier.new,
     );
+
+/// Активность приложения: true — передний план, false — фон/скрыто.
+///
+/// Обновляется из `AppLifecycleListener` в `auth_provider`; при изменении
+/// отправляется кадр `presence_set` (PROTOCOL.md §3.3). В фоне WebSocket
+/// может продолжать работать (Android Foreground Service): сообщения
+/// доставляются, но для собеседников мы «не в сети».
+class AppForegroundNotifier extends Notifier<bool> {
+  @override
+  bool build() => true;
+
+  /// true — передний план (`resumed`), false — фон (`hidden/paused/detached`).
+  /// Повторное значение игнорируем, чтобы не слать лишний `presence_set`.
+  void set(bool foreground) {
+    if (state == foreground) return;
+    state = foreground;
+  }
+}
+
+final appForegroundProvider = NotifierProvider<AppForegroundNotifier, bool>(
+  AppForegroundNotifier.new,
+);
 
 /// Текст статуса для шапки чата: «в сети» или «был(а) X назад».
 /// [lastSeen] — мс Unix epoch, 0 — неизвестно.

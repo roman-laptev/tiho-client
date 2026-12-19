@@ -45,21 +45,41 @@ class WsClient {
 
   bool _disconnectedNotified = false;
 
+  /// Номер последней попытки подключения. Побеждает всегда последняя:
+  /// события устаревшего (вытесненного) сокета не должны гасить актуальный.
+  /// Нужно из-за гонки, когда connect() вызывают дважды подряд (например,
+  /// автовход в build() и onResume — оба видят isConnected == false,
+  /// пока первый ещё ждёт установки соединения).
+  int _connectSeq = 0;
+
   /// [url] — адрес конкретного подключения (переопределяет сохранённый).
   Future<void> connect(String token, {String? url}) async {
     if (url != null) _url = url;
-    await _open();
+    final seq = ++_connectSeq;
+    final opened = await _open(seq);
+    // Пока открывались, мог прийти более новый connect() — тогда он
+    // отправит auth сам, а мы не вмешиваемся.
+    if (!opened || seq != _connectSeq) return;
     send({'type': 'auth', 'proto_version': 1, 'token': token});
   }
 
-  Future<void> _open() async {
+  /// Возвращает true, если соединение установлено и оно актуально.
+  Future<bool> _open(int seq) async {
     await _closeChannel();
+    if (seq != _connectSeq) return false;
 
     final target = _url;
     if (target == null) {
       throw StateError('WsClient: не задан адрес сервера');
     }
     final ws = await WebSocket.connect(target).timeout(_connectTimeout);
+    if (seq != _connectSeq) {
+      // Нас вытеснили, пока шёл хендшейк: лишний сокет закрываем.
+      try {
+        await ws.close(ws_status.normalClosure);
+      } catch (_) {}
+      return false;
+    }
     final channel = IOWebSocketChannel(ws);
     _channel = channel;
 
@@ -71,9 +91,12 @@ class WsClient {
     _sub = channel.stream.listen(
       _onData,
       onError: (e) {
+        // События уже заменённого сокета игнорируем.
+        if (!identical(_channel, channel)) return;
         _onDisconnected();
       },
       onDone: () {
+        if (!identical(_channel, channel)) return;
         // Код закрытия нужен, чтобы отличить вытеснение (4409) от обрыва.
         _lastCloseCode = channel.closeCode;
         _onDisconnected();
@@ -82,6 +105,7 @@ class WsClient {
     );
 
     _startPing();
+    return true;
   }
 
   void _onData(dynamic raw) {
@@ -194,6 +218,13 @@ class WsClient {
   /// Ответ придёт обычным кадром `presence`.
   bool sendPresenceQuery({required String clientId}) {
     return send({'type': 'presence_query', 'client_id': clientId});
+  }
+
+  /// Активность приложения (PROTOCOL.md §3.3): false — приложение ушло в фон,
+  /// true — вернулось на передний план. В фоне соединение остаётся открытым
+  /// (доставка `msg` работает), но собеседники видят «не в сети».
+  bool sendPresenceActive(bool active) {
+    return send({'type': 'presence_set', 'active': active});
   }
 
   /// Индикатор набора (PROTOCOL.md §4.12). Кадр эфемерный: ответа нет,

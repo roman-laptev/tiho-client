@@ -4,11 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/avatar_versions.dart';
+import '../services/avatar_service.dart';
 import '../services/system_notifications.dart';
+import 'client_slot.dart';
 import 'data_providers.dart';
+import 'presence_provider.dart';
 import 'profiles_provider.dart';
+import 'server_config_provider.dart';
 
 const String _kNotificationsKey = 'in_app_notifications';
+const String _kBackgroundNotificationsKey = 'background_notifications';
 
 /// Ключ навигатора: нужен, чтобы показать баннер в Overlay поверх всех роутов.
 /// `_Root` лежит под стеком Navigator, поэтому рисовать баннер там бесполезно.
@@ -77,6 +83,38 @@ class NotificationsEnabledNotifier extends Notifier<bool> {
 final notificationsEnabledProvider =
     NotifierProvider<NotificationsEnabledNotifier, bool>(
       NotificationsEnabledNotifier.new,
+    );
+
+/// Включены ли системные уведомления в фоне (Android). Когда выключено,
+/// foreground service не поднимается: приложение не держит сокет в фоне
+/// и не показывает системные уведомления о новых сообщениях.
+class BackgroundNotificationsEnabledNotifier extends Notifier<bool> {
+  @override
+  bool build() {
+    // Асинхронная загрузка из prefs — обновит state после.
+    _load();
+    return true;
+  }
+
+  Future<void> _load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      state = prefs.getBool(_kBackgroundNotificationsKey) ?? true;
+    } catch (_) {}
+  }
+
+  Future<void> set(bool enabled) async {
+    state = enabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kBackgroundNotificationsKey, enabled);
+    } catch (_) {}
+  }
+}
+
+final backgroundNotificationsEnabledProvider =
+    NotifierProvider<BackgroundNotificationsEnabledNotifier, bool>(
+      BackgroundNotificationsEnabledNotifier.new,
     );
 
 /// Данные баннера: из какого чата пришло сообщение и что показать.
@@ -185,6 +223,24 @@ class NotificationNotifier extends Notifier<BannerData?> {
     // подменяем его, не дожидаясь чтения из БД.
     final groupName = isGroup ? _groupNameOf(chatId) : null;
 
+    // Android: приложение в фоне (сокет держит foreground service). In-app
+    // баннер в фоне не нужен — показываем системное уведомление и выходим.
+    // Заголовок всегда «Тихий», текст: «Название группы: текст» для групп
+    // (название из локальной БД, фоллбек — из chat_id), «Имя: текст» для 1:1.
+    if (SystemNotifications.isAndroid && _isAndroidBackground()) {
+      if (!ref.read(backgroundNotificationsEnabledProvider)) return;
+      unawaited(
+        _showAndroidNotification(
+          chatId: chatId,
+          isGroup: isGroup,
+          fromName: fromName,
+          text: bannerText,
+          from: from,
+        ),
+      );
+      return;
+    }
+
     // Системное уведомление macOS, когда окно не в фокусе/свёрнуто — для
     // любого чата, включая открытый: пользователь окно сейчас не видит.
     if (!windowFocused) {
@@ -243,6 +299,98 @@ class NotificationNotifier extends Notifier<BannerData?> {
       _hideTimer = null;
       state = null;
     });
+  }
+
+  /// Считается ли приложение фоновым для системных уведомлений Android.
+  ///
+  /// Фон — это `appForegroundProvider == false` (lifecycle `hidden/paused/
+  /// detached`), а также `inactive`: окно уже потеряло фокус (Home, шторка,
+  /// системный диалог), но `hidden` на медленном устройстве приходит на
+  /// ~1–2 с позже — сообщение в этом окне иначе не даёт ни уведомления,
+  /// ни баннера. Presence при этом не затрагиваем: `appForegroundProvider`
+  /// на `inactive` по-прежнему не меняется (см. `auth_provider`).
+  bool _isAndroidBackground() {
+    if (!ref.read(appForegroundProvider)) return true;
+    return WidgetsBinding.instance.lifecycleState == AppLifecycleState.inactive;
+  }
+
+  /// Системное уведомление Android (заголовок всегда «Тихий»).
+  ///
+  /// Для группы название берём из локальной БД (имя, заданное участниками),
+  /// фоллбек — из chat_id (`grp:team` → «team»). Если чата в БД ещё нет или
+  /// чтение не удалось — показываем с фоллбеком. Для 1:1 — имя отправителя.
+  ///
+  /// Иконка (большая): у группы — аватарка чата из БД, у 1:1 — аватарка
+  /// отправителя из профиля. Файл берём из кэша (`avatars/<version>.jpg`),
+  /// при отсутствии — докачиваем. Аватарки нет — нативная сторона покажет
+  /// иконку приложения (фоллбек).
+  Future<void> _showAndroidNotification({
+    required String chatId,
+    required bool isGroup,
+    required String fromName,
+    required String text,
+    String? from,
+  }) async {
+    var name = isGroup ? _groupNameOf(chatId) : fromName;
+    var version = '';
+    if (isGroup) {
+      final db = ref.read(databaseProvider);
+      if (db != null) {
+        try {
+          final chat = await db.getChat(chatId);
+          if (chat != null) {
+            if (chat.title.isNotEmpty) name = chat.title;
+            // Текущая версия, иначе последняя известная (картинка из кэша).
+            version = displayVersion(
+              chat.avatarVersion,
+              chat.lastKnownAvatarVersion,
+            );
+          }
+        } catch (_) {}
+      }
+    } else if (from != null) {
+      final profile = (ref.read(profilesProvider).value ?? const {})[from];
+      if (profile != null) {
+        version = displayVersion(
+          profile.avatarVersion,
+          profile.lastKnownAvatarVersion,
+        );
+      }
+    }
+    final avatarPath = await _avatarPath(version);
+    await SystemNotifications.show(
+      title: 'Тихий',
+      body: '$name: $text',
+      chatId: chatId,
+      avatarPath: avatarPath,
+    );
+  }
+
+  /// Локальный путь к файлу аватарки по версии (null — версии нет, файла нет
+  /// и скачать не удалось). Сначала смотрим кэш; если файла нет — качаем.
+  Future<String?> _avatarPath(String version) async {
+    if (version.isEmpty) return null;
+    try {
+      String? token;
+      try {
+        token = await ref
+            .read(secureStorageProvider)
+            .read(key: 'token_$kClientSlot');
+      } catch (_) {
+        token = null;
+      }
+      final svc = AvatarService(
+        token: token ?? '',
+        baseUrl: ref.read(httpBaseProvider),
+      );
+      final cached = await svc.cachedPath(version);
+      if (cached != null) return cached;
+      // Без токена скачать не сможем (и в тестах канал storage недоступен).
+      if (token == null || token.isEmpty) return null;
+      return await svc.download(version);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Текст для баннера: для медиа — тип, для pending_key — «Ожидание ключа…»,

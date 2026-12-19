@@ -1,10 +1,15 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:messenger_client/data/database.dart';
 import 'package:messenger_client/providers/data_providers.dart';
 import 'package:messenger_client/providers/notifications_provider.dart';
+import 'package:messenger_client/providers/presence_provider.dart';
 import 'package:messenger_client/providers/profiles_provider.dart';
+import 'package:path/path.dart' as p;
 
 /// Тесты правил показа in-app баннера (`NotificationNotifier`).
 ///
@@ -50,12 +55,21 @@ class _FakeWindowFocused extends WindowFocusedNotifier {
   bool build() => _value;
 }
 
+class _FakeAppForeground extends AppForegroundNotifier {
+  _FakeAppForeground(this._value);
+  final bool _value;
+  @override
+  bool build() => _value;
+}
+
 /// Создаёт контейнер с заданными переопределениями.
 ProviderContainer _container({
   bool enabled = true,
   String? activeChat,
   String? me = 'me',
   bool windowFocused = true,
+  bool appForeground = true,
+  Map<String, Profile> profiles = const {},
 }) {
   final c = ProviderContainer(
     overrides: [
@@ -65,8 +79,11 @@ ProviderContainer _container({
       windowFocusedProvider.overrideWith(
         () => _FakeWindowFocused(windowFocused),
       ),
+      appForegroundProvider.overrideWith(
+        () => _FakeAppForeground(appForeground),
+      ),
       // Профили и БД не нужны для правил — отдаём пустые/пусто.
-      profilesProvider.overrideWith((ref) => Stream.value(const {})),
+      profilesProvider.overrideWith((ref) => Stream.value(profiles)),
       databaseProvider.overrideWithValue(null),
     ],
   );
@@ -92,6 +109,12 @@ List<MethodCall> _mockNotificationsChannel() {
 /// Делает вид, что тест запущен на macOS (`SystemNotifications.isSupported`).
 void _useMacOS() {
   debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+  addTearDown(() => debugDefaultTargetPlatformOverride = null);
+}
+
+/// Делает вид, что тест запущен на Android (фоновые системные уведомления).
+void _useAndroid() {
+  debugDefaultTargetPlatformOverride = TargetPlatform.android;
   addTearDown(() => debugDefaultTargetPlatformOverride = null);
 }
 
@@ -330,6 +353,85 @@ void main() {
 
       expect(_showCalls(calls), isEmpty);
       expect(c.read(notificationProvider), isNull);
+    });
+  });
+
+  group('системные уведомления Android (фон)', () {
+    /// Ждёт завершения асинхронного показа (чтение кэша аватарки — файловые
+    /// операции, одного микротаска мало).
+    Future<void> settleLong() async {
+      for (var i = 0; i < 20; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+    }
+
+    test('фон → show с заголовком «Тихий», без avatarPath (фоллбек)', () async {
+      _useAndroid();
+      final calls = _mockNotificationsChannel();
+      final c = _container(appForeground: false);
+      final notifier = c.read(notificationProvider.notifier);
+
+      notifier.onDecryptedMessage(chatId: 'chatB', from: 'bob', text: 'привет');
+      await _settle();
+
+      final show = _showCalls(calls);
+      expect(show, hasLength(1));
+      expect(show.single.arguments, {
+        'title': 'Тихий',
+        'body': 'bob: привет',
+        'chatId': 'chatB',
+      });
+      // In-app баннер в фоне не нужен.
+      expect(c.read(notificationProvider), isNull);
+    });
+
+    test('фон, аватарка в кэше → avatarPath в аргументах show', () async {
+      _useAndroid();
+      final calls = _mockNotificationsChannel();
+
+      // Мок path_provider: каталог поддержки приложения — временный.
+      final tmp = Directory.systemTemp.createTempSync('tiho_avatars');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final avatars = Directory(p.join(tmp.path, 'avatars'))
+        ..createSync(recursive: true);
+      final file = File(p.join(avatars.path, 'v1.jpg'))
+        ..writeAsBytesSync(const [1, 2, 3]);
+      const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(pathChannel, (call) async {
+        if (call.method == 'getApplicationSupportDirectory') return tmp.path;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
+
+      final c = _container(
+        appForeground: false,
+        profiles: const {
+          'bob': Profile(
+            clientId: 'bob',
+            displayName: 'Bobbi',
+            avatarVersion: 'v1',
+            lastKnownAvatarVersion: 'v1',
+          ),
+        },
+      );
+      // Stream.value асинхронен — подписываемся и ждём, чтобы профиль
+      // отправителя был доступен к моменту уведомления.
+      c.listen(profilesProvider, (_, __) {});
+      await settleLong();
+
+      final notifier = c.read(notificationProvider.notifier);
+      notifier.onDecryptedMessage(chatId: 'chatB', from: 'bob', text: 'привет');
+      await settleLong();
+
+      final show = _showCalls(calls);
+      expect(show, hasLength(1));
+      final args = show.single.arguments as Map;
+      expect(args['title'], 'Тихий');
+      expect(args['body'], 'Bobbi: привет');
+      expect(args['chatId'], 'chatB');
+      expect(args['avatarPath'], file.path);
     });
   });
 }

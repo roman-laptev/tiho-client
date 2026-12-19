@@ -25,7 +25,8 @@ void main() async {
   // Повторные вызовы безопасны (no-op).
   await LibSignal.init();
 
-  // Системные уведомления macOS: канал + обработчик нажатия.
+  // Системные уведомления (macOS/Android): канал + обработчик нажатия.
+  // На Android здесь же забирается chatId холодного старта по тапу.
   SystemNotifications.init(onTap: _openChatFromNotification);
   unawaited(SystemNotifications.requestPermission());
 
@@ -154,6 +155,11 @@ SystemUiOverlayStyle _systemUiOverlayStyle(Brightness brightness) {
   );
 }
 
+/// Чат, который нужно открыть после входа: тап по системному уведомлению
+/// на холодном старте (приложение ещё не авторизовано). Открываем его, как
+/// только придёт `AuthAuthenticated` (см. `_Root.build`).
+String? _pendingChatId;
+
 void _openChatFromNotification(String chatId) {
   final window = WindowManager.instance.getCurrent();
   if (window != null) {
@@ -165,9 +171,19 @@ void _openChatFromNotification(String chatId) {
   // Чат открываем только авторизованному пользователю: уведомление могло
   // прийти до выхода из аккаунта или вытеснения сессии другим устройством.
   final context = navigatorKey.currentContext;
-  if (context == null) return;
+  if (context == null) {
+    // UI ещё не построен (холодный старт по тапу) — запомним чат и откроем
+    // его после входа.
+    _pendingChatId = chatId;
+    return;
+  }
   final container = ProviderScope.containerOf(context, listen: false);
-  if (container.read(authProvider).value is! AuthAuthenticated) return;
+  if (container.read(authProvider).value is! AuthAuthenticated) {
+    // Приложение запущено по тапу до восстановления сессии — откроем чат,
+    // когда вход завершится.
+    _pendingChatId = chatId;
+    return;
+  }
   // Этот чат уже открыт на экране — не дублируем экран в стеке.
   if (container.read(activeChatIdProvider) == chatId) return;
 
@@ -238,6 +254,16 @@ class _RootState extends ConsumerState<_Root> {
     ref.listen<BannerData?>(notificationProvider, (prev, next) {
       _BannerOverlay.instance.show(next);
     });
+
+    // Холодный старт по тапу на системное уведомление: как только вход
+    // завершён — открываем запомненный чат (один раз).
+    final pendingChatId = _pendingChatId;
+    if (auth.value is AuthAuthenticated && pendingChatId != null) {
+      _pendingChatId = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _openChatFromNotification(pendingChatId);
+      });
+    }
 
     // Полноэкранные экраны «сессия завершена» (`_Root`: SupersededScreen,
     // LoginScreen при выходе или ошибке входа) — это `home` MaterialApp, а

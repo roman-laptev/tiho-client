@@ -17,6 +17,7 @@ import '../services/history_service.dart';
 import '../services/media_service.dart';
 import '../services/server_config.dart';
 import '../services/signal_service.dart';
+import '../services/system_notifications.dart';
 import 'client_slot.dart';
 import 'data_providers.dart';
 import 'notifications_provider.dart';
@@ -135,7 +136,24 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
           );
     });
     _connSub = ws.connected.listen(_onConnectionChanged);
-    _lifecycle = AppLifecycleListener(onResume: _onAppResumed);
+    // Активность приложения → presence на сервере (PROTOCOL.md §3.3).
+    // Отправляем только авторизованному клиенту: до `auth_ok` сервер
+    // принимает лишь кадр `auth` (на остальные отвечает ошибкой).
+    ref.listen<bool>(appForegroundProvider, (_, foreground) {
+      if (state.value is! AuthAuthenticated) return;
+      ref.read(wsClientProvider).sendPresenceActive(foreground);
+    });
+    // Настройка «Уведомления в фоне» (Android): выключили — останавливаем
+    // foreground service, включили — поднимаем (если уже авторизованы).
+    ref.listen<bool>(backgroundNotificationsEnabledProvider, (_, _) {
+      _syncBackgroundService();
+    });
+    _lifecycle = AppLifecycleListener(
+      onResume: _onAppResumed,
+      onHide: _onAppBackgrounded,
+      onPause: _onAppBackgrounded,
+      onDetach: _onAppBackgrounded,
+    );
     ref.onDispose(() {
       _frameSub?.cancel();
       _connSub?.cancel();
@@ -160,6 +178,10 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
   }
 
   void _onAppResumed() {
+    // Возврат на передний план: сразу сообщаем серверу (presence_set).
+    // Если сокет сейчас не подключён, актуальное состояние уйдёт в
+    // _handleAuthOk после переподключения.
+    ref.read(appForegroundProvider.notifier).set(true);
     if (_token == null) return;
     if (ref.read(wsClientProvider).isConnected) return;
     // Вытеснены другим устройством — не переподключаемся сами.
@@ -167,6 +189,28 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
     _reconnectAttempt = 0;
     _reconnectScheduled = false;
     _connectAndAuthInBackground(_token!);
+  }
+
+  /// Приложение ушло в фон (hidden/paused/detached): для собеседников
+  /// становимся «не в сети» (PROTOCOL.md §3.3). `inactive` не обрабатываем —
+  /// это промежуточное состояние (шторка уведомлений, системный диалог),
+  /// приложение всё ещё на экране.
+  void _onAppBackgrounded() {
+    ref.read(appForegroundProvider.notifier).set(false);
+  }
+
+  /// Синхронизирует foreground service Android с состоянием входа и
+  /// настройкой «Уведомления в фоне»: сервис нужен только авторизованному
+  /// клиенту с включённой настройкой — он держит сокет, пока приложение в
+  /// фоне (собственные пуши без FCM). На других платформах — no-op.
+  void _syncBackgroundService() {
+    if (!SystemNotifications.isAndroid) return;
+    final enabled = ref.read(backgroundNotificationsEnabledProvider);
+    if (state.value is AuthAuthenticated && enabled) {
+      unawaited(SystemNotifications.startBackground());
+    } else {
+      unawaited(SystemNotifications.stopBackground());
+    }
   }
 
   /// Ручное переподключение после вытеснения (кнопка «Подключиться снова»).
@@ -287,6 +331,8 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
     _lastPublishAt = null;
     _lastKeyRequestAt.clear();
     state = const AsyncData(AuthUnauthenticated());
+    // Вышли из аккаунта — фоновый сервис больше не нужен.
+    _syncBackgroundService();
   }
 
   void _onConnectionChanged(bool connected) {
@@ -304,6 +350,8 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
       _reconnectScheduled = false;
       _reconnectAttempt = 0;
       state = const AsyncData(AuthSuperseded());
+      // Вытеснены другим устройством — фоновый сервис останавливаем.
+      _syncBackgroundService();
       return;
     }
 
@@ -453,6 +501,17 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
       }
 
       state = AsyncData(AuthAuthenticated(clientId: clientId));
+
+      // Сообщаем актуальную активность (PROTOCOL.md §3.3): если вход пришёл,
+      // когда приложение в фоне (например, Android Foreground Service),
+      // собеседники должны видеть нас «не в сети».
+      ref
+          .read(wsClientProvider)
+          .sendPresenceActive(ref.read(appForegroundProvider));
+
+      // Android: поднимаем foreground service, чтобы держать сокет в фоне
+      // (если настройка «Уведомления в фоне» включена).
+      _syncBackgroundService();
 
       // Автоочистка истории по сроку хранения (настройка «История»).
       // Делаем в фоне: не задерживаем вход и не ломаем его при ошибке.

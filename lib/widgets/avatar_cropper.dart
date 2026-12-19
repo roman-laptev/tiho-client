@@ -61,12 +61,13 @@ class _AvatarCropperState extends State<AvatarCropper> {
     if (d == null) return offset;
     final w = d.width * scale;
     final h = d.height * scale;
-    final maxX = (w - _frameSize) / 2;
-    final maxY = (h - _frameSize) / 2;
-    return Offset(
-      offset.dx.clamp(-maxX, maxX),
-      offset.dy.clamp(-maxY, maxY),
-    );
+    // Меньшая сторона при старте равна рамке лишь приблизительно: из-за
+    // округления double w может оказаться на 1 ulp меньше _frameSize.
+    // Тогда maxX < 0 и clamp(-maxX, maxX) бросает ArgumentError
+    // («Invalid argument(s): 2.8e-14» — красный экран). Жмём снизу к нулю.
+    final maxX = ((w - _frameSize) / 2).clamp(0.0, double.infinity);
+    final maxY = ((h - _frameSize) / 2).clamp(0.0, double.infinity);
+    return Offset(offset.dx.clamp(-maxX, maxX), offset.dy.clamp(-maxY, maxY));
   }
 
   Future<void> _done() async {
@@ -150,8 +151,10 @@ class _AvatarCropperState extends State<AvatarCropper> {
                         onScaleStart: (_) {},
                         onScaleUpdate: (details) {
                           setState(() {
-                            final newScale =
-                                (_scale * details.scale).clamp(_minScale(), 8.0);
+                            final newScale = (_scale * details.scale).clamp(
+                              _minScale(),
+                              8.0,
+                            );
                             // Масштабируем относительно центра рамки.
                             _scale = newScale;
                             _offset = _clampOffset(
