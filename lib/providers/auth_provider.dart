@@ -143,8 +143,11 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
       if (state.value is! AuthAuthenticated) return;
       ref.read(wsClientProvider).sendPresenceActive(foreground);
     });
-    // Настройка «Уведомления в фоне» (Android): выключили — останавливаем
+    // Настройка «Уведомления в фоне»: на Android выключили — останавливаем
     // foreground service, включили — поднимаем (если уже авторизованы).
+    // На десктопе FGS не нужен (WebSocket живёт, пока запущено приложение):
+    // _syncBackgroundService() там — no-op, настройку читает
+    // notifications_provider при показе системного уведомления.
     ref.listen<bool>(backgroundNotificationsEnabledProvider, (_, _) {
       _syncBackgroundService();
     });

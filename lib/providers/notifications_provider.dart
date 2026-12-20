@@ -85,9 +85,11 @@ final notificationsEnabledProvider =
       NotificationsEnabledNotifier.new,
     );
 
-/// Включены ли системные уведомления в фоне (Android). Когда выключено,
-/// foreground service не поднимается: приложение не держит сокет в фоне
-/// и не показывает системные уведомления о новых сообщениях.
+/// Включены ли системные уведомления в фоне. Общая настройка для всех
+/// платформ: на Android при выключении не поднимается foreground service
+/// (сокет не держится в фоне и системных уведомлений нет), на десктопе
+/// (Linux/macOS/Windows) системные уведомления при неактивном/свёрнутом окне
+/// не показываются.
 class BackgroundNotificationsEnabledNotifier extends Notifier<bool> {
   @override
   bool build() {
@@ -241,9 +243,27 @@ class NotificationNotifier extends Notifier<BannerData?> {
       return;
     }
 
+    // Linux/Windows: приложение в фоне или окно не в фокусе — показываем
+    // системное уведомление через плагин (заголовок «Тихий», тело «Имя: текст»
+    // для 1:1 и «Группа · Имя: текст» для групп). In-app баннер в фоне не
+    // нужен — выходим, как в Android-ветке.
+    if (SystemNotifications.isPluginDesktop && _isDesktopBackground()) {
+      if (!ref.read(backgroundNotificationsEnabledProvider)) return;
+      unawaited(
+        _showDesktopNotification(
+          chatId: chatId,
+          isGroup: isGroup,
+          fromName: fromName,
+          text: bannerText,
+        ),
+      );
+      return;
+    }
+
     // Системное уведомление macOS, когда окно не в фокусе/свёрнуто — для
     // любого чата, включая открытый: пользователь окно сейчас не видит.
-    if (!windowFocused) {
+    // Настройка «Уведомления в фоне» учитывается и здесь.
+    if (!windowFocused && ref.read(backgroundNotificationsEnabledProvider)) {
       unawaited(
         SystemNotifications.show(
           title: groupName != null ? '$groupName: $fromName' : fromName,
@@ -312,6 +332,41 @@ class NotificationNotifier extends Notifier<BannerData?> {
   bool _isAndroidBackground() {
     if (!ref.read(appForegroundProvider)) return true;
     return WidgetsBinding.instance.lifecycleState == AppLifecycleState.inactive;
+  }
+
+  /// Считается ли приложение фоновым на десктопе (Linux/Windows): приложение
+  /// ушло в фон (`appForegroundProvider == false`) или окно не в фокусе/
+  /// свёрнуто (`windowFocusedProvider == false`, обновляется из `main.dart`
+  /// по событиям window_manager).
+  bool _isDesktopBackground() {
+    if (!ref.read(appForegroundProvider)) return true;
+    return !ref.read(windowFocusedProvider);
+  }
+
+  /// Системное уведомление десктопа (Linux/Windows) через
+  /// `flutter_local_notifications`: заголовок «Тихий», тело «Имя: текст»
+  /// для 1:1 и «Группа · Имя: текст» для групп.
+  ///
+  /// Название группы берём из локальной БД (имя, заданное участниками),
+  /// фоллбек — из chat_id (`grp:team` → «team»).
+  Future<void> _showDesktopNotification({
+    required String chatId,
+    required bool isGroup,
+    required String fromName,
+    required String text,
+  }) async {
+    var groupName = _groupNameOf(chatId);
+    if (isGroup) {
+      final db = ref.read(databaseProvider);
+      if (db != null) {
+        try {
+          final chat = await db.getChat(chatId);
+          if (chat != null && chat.title.isNotEmpty) groupName = chat.title;
+        } catch (_) {}
+      }
+    }
+    final body = isGroup ? '$groupName · $fromName: $text' : '$fromName: $text';
+    await SystemNotifications.show(title: 'Тихий', body: body, chatId: chatId);
   }
 
   /// Системное уведомление Android (заголовок всегда «Тихий»).

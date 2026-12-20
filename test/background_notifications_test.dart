@@ -12,11 +12,14 @@ import 'package:messenger_client/providers/profiles_provider.dart';
 import 'package:messenger_client/services/system_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Тесты фоновых системных уведомлений Android.
+import 'fake_notifications_plugin.dart';
+
+/// Тесты фоновых системных уведомлений: Android (нативный канал) и
+/// десктоп Linux (flutter_local_notifications).
 ///
-/// Когда приложение в фоне (`appForegroundProvider == false`) или окно уже
-/// потеряло фокус (`lifecycleState == inactive` — окно после Home, пока
-/// `hidden` ещё не пришёл), вместо in-app баннера показывается системное
+/// Android: когда приложение в фоне (`appForegroundProvider == false`) или
+/// окно уже потеряло фокус (`lifecycleState == inactive` — окно после Home,
+/// пока `hidden` ещё не пришёл), вместо in-app баннера показывается системное
 /// уведомление:
 /// - заголовок всегда «Тихий»;
 /// - текст «Название группы: текст» для групп (`grp:...`; название из
@@ -24,7 +27,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// - в фоне баннер НЕ ставится (ранний выход);
 /// - настройка `background_notifications` (дефолт true) отключает показ.
 ///
-/// Ветка macOS (`windowFocusedProvider`) при этом не меняется.
+/// Linux: системное уведомление, когда приложение не на переднем плане ИЛИ
+/// окно не в фокусе:
+/// - заголовок «Тихий»;
+/// - тело «Имя: текст» для 1:1 и «Группа · Имя: текст» для групп;
+/// - в фоне баннер НЕ ставится (ранний выход).
+///
+/// Ветка macOS (`windowFocusedProvider`) и Android не меняются; на macOS
+/// настройка `background_notifications` тоже учитывается.
 
 class _FakeEnabled extends NotificationsEnabledNotifier {
   _FakeEnabled(this._value);
@@ -404,6 +414,178 @@ void main() {
     });
   });
 
+  group('Linux: окно не в фокусе / приложение в фоне', () {
+    late FakeNotificationsPlugin plugin;
+
+    /// Делает вид, что тест запущен на Linux.
+    void useLinux() {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    }
+
+    setUp(() {
+      plugin = FakeNotificationsPlugin();
+      SystemNotifications.debugPlugin = plugin;
+      addTearDown(SystemNotifications.debugResetPlugin);
+    });
+
+    test(
+      'окно не в фокусе, 1:1 → «Тихий» / «Имя: текст», без баннера',
+      () async {
+        useLinux();
+        final c = _container(
+          activeChat: 'chatA',
+          appForeground: true,
+          windowFocused: false,
+        );
+        final notifier = c.read(notificationProvider.notifier);
+
+        notifier.onDecryptedMessage(
+          chatId: 'chatB',
+          from: 'bob',
+          text: 'привет',
+        );
+        await _settle();
+
+        expect(plugin.shows, hasLength(1));
+        final call = plugin.shows.single;
+        expect(call.title, 'Тихий');
+        expect(call.body, 'bob: привет');
+        expect(call.payload, 'chatB');
+        // В фоне in-app баннер не ставится.
+        expect(c.read(notificationProvider), isNull);
+      },
+    );
+
+    test('группа → тело «Группа · Имя: текст» (название из БД)', () async {
+      useLinux();
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.upsertChat(
+        'grp:team',
+        ['me', 'bob'],
+        0,
+        title: 'Все + deepseek',
+      );
+      final c = _container(
+        activeChat: 'chatA',
+        appForeground: true,
+        windowFocused: false,
+        db: db,
+      );
+      final notifier = c.read(notificationProvider.notifier);
+
+      notifier.onDecryptedMessage(
+        chatId: 'grp:team',
+        from: 'bob',
+        text: 'всем привет',
+      );
+      await _settle();
+
+      final call = plugin.shows.single;
+      expect(call.title, 'Тихий');
+      expect(call.body, 'Все + deepseek · bob: всем привет');
+      expect(call.payload, 'grp:team');
+      expect(c.read(notificationProvider), isNull);
+    });
+
+    test('группа без названия в БД → фоллбек из chat_id', () async {
+      useLinux();
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final c = _container(
+        activeChat: 'chatA',
+        appForeground: true,
+        windowFocused: false,
+        db: db,
+      );
+      final notifier = c.read(notificationProvider.notifier);
+
+      notifier.onDecryptedMessage(
+        chatId: 'grp:team',
+        from: 'bob',
+        text: 'всем привет',
+      );
+      await _settle();
+
+      final call = plugin.shows.single;
+      expect(call.body, 'team · bob: всем привет');
+      expect(call.payload, 'grp:team');
+    });
+
+    test('приложение в фоне → уведомление, даже если окно в фокусе', () async {
+      useLinux();
+      final c = _container(
+        activeChat: 'chatA',
+        appForeground: false,
+        windowFocused: true,
+      );
+      final notifier = c.read(notificationProvider.notifier);
+
+      notifier.onDecryptedMessage(chatId: 'chatB', from: 'bob', text: 'привет');
+      await _settle();
+
+      expect(plugin.shows, hasLength(1));
+      expect(c.read(notificationProvider), isNull);
+    });
+
+    test(
+      'окно в фокусе и передний план → системного нет, есть баннер',
+      () async {
+        useLinux();
+        final c = _container(
+          activeChat: 'chatA',
+          appForeground: true,
+          windowFocused: true,
+        );
+        final notifier = c.read(notificationProvider.notifier);
+
+        notifier.onDecryptedMessage(
+          chatId: 'chatB',
+          from: 'bob',
+          text: 'привет',
+        );
+        await _settle();
+
+        expect(plugin.shows, isEmpty);
+        expect(c.read(notificationProvider), isNotNull);
+      },
+    );
+
+    test('настройка выключена → уведомления нет', () async {
+      useLinux();
+      final c = _container(
+        activeChat: 'chatA',
+        appForeground: true,
+        windowFocused: false,
+        backgroundEnabled: false,
+      );
+      final notifier = c.read(notificationProvider.notifier);
+
+      notifier.onDecryptedMessage(chatId: 'chatB', from: 'bob', text: 'привет');
+      await _settle();
+
+      expect(plugin.shows, isEmpty);
+      expect(c.read(notificationProvider), isNull);
+    });
+  });
+
+  test('macOS: настройка выключена → системного уведомления нет', () async {
+    _useMacOS();
+    final calls = _mockNotificationsChannel();
+    final c = _container(
+      activeChat: 'chatA',
+      windowFocused: false,
+      backgroundEnabled: false,
+    );
+    final notifier = c.read(notificationProvider.notifier);
+
+    notifier.onDecryptedMessage(chatId: 'chatB', from: 'bob', text: 'привет');
+    await _settle();
+
+    expect(_showCalls(calls), isEmpty);
+  });
+
   test('macOS: ветка windowFocused не изменилась', () async {
     _useMacOS();
     final calls = _mockNotificationsChannel();
@@ -459,5 +641,25 @@ void main() {
 
       expect(c.read(backgroundNotificationsEnabledProvider), isFalse);
     });
+
+    test(
+      'на Linux настройка сохраняется так же (общая для платформ)',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final c = ProviderContainer();
+        addTearDown(c.dispose);
+        c.read(backgroundNotificationsEnabledProvider);
+        await Future<void>.delayed(Duration.zero);
+
+        await c
+            .read(backgroundNotificationsEnabledProvider.notifier)
+            .set(false);
+
+        expect(c.read(backgroundNotificationsEnabledProvider), isFalse);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool('background_notifications'), isFalse);
+      },
+    );
   });
 }

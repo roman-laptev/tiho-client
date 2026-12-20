@@ -54,6 +54,11 @@ dependencies:
   open_filex: ^5.0.0
   synchronized: ^3.6.1+1
   libsignal: ^9.0.1
+  # Системные уведомления десктопа (Linux: org.freedesktop.Notifications через DBus).
+  # Android и macOS продолжают работать через свои нативные каналы
+  # (`tiho/notifications`, FGS + Swift), плагин там не используется.
+  # 23.x требует compileSdk 37 (в проекте 36) — держимся ветки 22.x.
+  flutter_local_notifications: ">=22.0.0 <23.0.0"
 
 # SQLCipher вместо обычного SQLite: package:sqlite3 скачивает готовый
 # бинарник с шифрованием (см. doc/hook.md в пакете sqlite3).
@@ -84,4 +89,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # Иконка приложения для системных уведомлений Linux: тот же PNG, что у окна
+  # и таскбара (встраивается в бинарник через GResource).
+  assets:
+    - linux/runner/icons/app_icon.png
 

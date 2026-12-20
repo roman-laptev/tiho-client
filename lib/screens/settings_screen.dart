@@ -76,9 +76,11 @@ class SettingsScreen extends ConsumerWidget {
             onChanged: (v) =>
                 ref.read(notificationsEnabledProvider.notifier).set(v),
           ),
-          // Фоновые уведомления — только Android (foreground service держит
-          // сокет живым, пока приложение свёрнуто).
-          if (SystemNotifications.isAndroid)
+          // Фоновые уведомления — на всех платформах с системными
+          // уведомлениями: Android — foreground service держит сокет, когда
+          // приложение свёрнуто; десктоп (Linux/macOS/Windows) — системное
+          // уведомление, когда окно не в фокусе или свёрнуто.
+          if (SystemNotifications.isSupported)
             SwitchListTile(
               title: const Text(
                 'Уведомления в фоне',
@@ -86,7 +88,7 @@ class SettingsScreen extends ConsumerWidget {
               ),
               subtitle: const Text(
                 'Системные уведомления о новых сообщениях, когда приложение '
-                'свёрнуто',
+                'свёрнуто или окно не в фокусе',
                 style: TextStyle(fontSize: 16),
               ),
               value: backgroundNotificationsOn,
