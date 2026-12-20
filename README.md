@@ -8,8 +8,8 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
 
 ## Релизы
 
-Последний релиз: [v1.1.0](https://github.com/roman-laptev/tiho-client/releases/latest)
-— `tiho-client-1.1.0-linux-x64.tar.gz`, `tiho-client-1.1.0-android.apk`,
+Последний релиз: [v1.2.0](https://github.com/roman-laptev/tiho-client/releases/latest)
+— `tiho-client-1.2.0-linux-x64.tar.gz`, `tiho-client-1.2.0-android.apk`,
 `install.sh`, SHA256-суммы.
 
 Установка Linux-версии (x86_64):
@@ -19,8 +19,17 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
     sudo ./install.sh
 
 Android: скачайте APK из релиза и установите
-(`adb install -r tiho-client-1.1.0-android.apk`). Подробно —
+(`adb install -r tiho-client-1.2.0-android.apk`). Подробно —
 [INSTALL.md](INSTALL.md).
+
+## Поддерживаемые платформы
+
+| Платформа | Статус | Примечания |
+|---|---|---|
+| Android | ✅ Поддерживается | FGS-уведомления, релизные APK |
+| Linux | ✅ Поддерживается | системные уведомления, релизные сборки |
+| macOS | ⚠️ Экспериментально | код принят из PR, не тестируется командой, поддержка не гарантируется |
+| Windows | ❌ Не поддерживается | в планах |
 
 ## Требования
 
@@ -63,7 +72,10 @@ Android: скачайте APK из релиза и установите
 `bob-secret-change-me`, `carol-secret-change-me`,
 `deepseek-secret-change-me` для бота `DeepSeek`). Дальше — автологин.
 
-## Запуск (macOS)
+## Запуск (macOS, экспериментально)
+
+> ⚠️ Поддержка macOS — экспериментальная: код принят из PR, командой не
+> тестируется, работоспособность не гарантируется. Патчи приветствуются.
 
 Требуется macOS 12+, Flutter 3.50+ (Dart 3.14+), полный Xcode (сборка
 десктопных приложений Flutter не работает с одними Command Line Tools) и
@@ -237,7 +249,7 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
   файлы шифруются AES-256-GCM, ключ — внутри E2E-сообщения.
 - Аватарки пользователей и групп: кроп, сжатие 512×512, кэш по версии.
 - Presence: онлайн-статусы участников (`presence_query`).
-- Уведомления: in-app баннер о новом сообщении в другом чате и системные уведомления macOS (Notification Center), когда окно не в фокусе или свёрнуто; клик по уведомлению открывает чат.
+- Уведомления: in-app баннер о новом сообщении в другом чате и системные уведомления, когда приложение не на переднем плане: Android — foreground service (FGS), Linux — `flutter_local_notifications`, macOS — Notification Center; общая настройка «Уведомления в фоне» на всех платформах; клик по уведомлению открывает чат.
 - Настройки: тёмная тема, размер шрифта (мелкий/средний/крупный).
 - Превью ссылок: карточка под сообщением (og:image, заголовок, описание, домен),
   тап по карточке открывает ссылку в браузере.
