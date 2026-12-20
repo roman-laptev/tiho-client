@@ -93,27 +93,27 @@
 
 ## Установка (Linux)
 
-    curl -fLO https://github.com/roman-laptev/tiho-client/releases/download/v1.2.0/install.sh
+    curl -fLO https://github.com/roman-laptev/tiho-client/releases/download/v1.2.1/install.sh
     chmod +x install.sh
     sudo ./install.sh
 
-Скрипт скачает архив `tiho-client-1.2.0-linux-x64.tar.gz` из релиза, распакует
+Скрипт скачает архив `tiho-client-1.2.1-linux-x64.tar.gz` из релиза, распакует
 бандл в `/opt/tiho-client`, создаст ярлык «Тихий» в меню приложений и иконку.
-Если рядом со скриптом лежит APK (`tiho-client-1.2.0-android.apk`), он будет
+Если рядом со скриптом лежит APK (`tiho-client-1.2.1-android.apk`), он будет
 скопирован в `~/Downloads`.
 
 Проверить целостность скачанных файлов (по желанию):
 
-    for f in install.sh tiho-client-1.2.0-linux-x64.tar.gz \
-             tiho-client-1.2.0-android.apk SHA256SUMS; do
-      curl -fLO "https://github.com/roman-laptev/tiho-client/releases/download/v1.2.0/$f"
+    for f in install.sh tiho-client-1.2.1-linux-x64.tar.gz \
+             tiho-client-1.2.1-android.apk SHA256SUMS; do
+      curl -fLO "https://github.com/roman-laptev/tiho-client/releases/download/v1.2.1/$f"
     done
     sha256sum -c SHA256SUMS
 
 Установка вручную из архива:
 
-    tar -xzf tiho-client-1.2.0-linux-x64.tar.gz
-    sudo ./tiho-client-1.2.0-linux-x64/install.sh
+    tar -xzf tiho-client-1.2.1-linux-x64.tar.gz
+    sudo ./tiho-client-1.2.1-linux-x64/install.sh
 
 Без root (в домашний каталог):
 
@@ -135,10 +135,10 @@
 
 ## Установка (Android)
 
-1. Скачайте `tiho-client-1.2.0-android.apk` из релиза.
+1. Скачайте `tiho-client-1.2.1-android.apk` из релиза.
 2. Установка по USB (с включённой отладкой):
 
-       adb install -r tiho-client-1.2.0-android.apk
+       adb install -r tiho-client-1.2.1-android.apk
 
 3. Или перепишите APK на телефон, откройте файловым менеджером и разрешите
    установку из неизвестных источников.

@@ -8,8 +8,8 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
 
 ## Релизы
 
-Последний релиз: [v1.2.0](https://github.com/roman-laptev/tiho-client/releases/latest)
-— `tiho-client-1.2.0-linux-x64.tar.gz`, `tiho-client-1.2.0-android.apk`,
+Последний релиз: [v1.2.1](https://github.com/roman-laptev/tiho-client/releases/latest)
+— `tiho-client-1.2.1-linux-x64.tar.gz`, `tiho-client-1.2.1-android.apk`,
 `install.sh`, SHA256-суммы.
 
 Установка Linux-версии (x86_64):
@@ -19,7 +19,7 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
     sudo ./install.sh
 
 Android: скачайте APK из релиза и установите
-(`adb install -r tiho-client-1.2.0-android.apk`). Подробно —
+(`adb install -r tiho-client-1.2.1-android.apk`). Подробно —
 [INSTALL.md](INSTALL.md).
 
 ## Поддерживаемые платформы
@@ -158,9 +158,10 @@ Xcode (нужен пароль) или задайте `DEVELOPER_DIR` на вр�
 
     flutter test integration_test/macos_keychain_smoke_test.dart -d macos
 
-Сейчас — 12 файлов / 74 теста: libsignal (PQXDH, Double Ratchet, Sender Keys,
+Сейчас — 23 файла / 247 тестов: libsignal (PQXDH, Double Ratchet, Sender Keys,
 TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES-256-GCM),
-уведомления, жёсткий сброс ключей по `key_request` и smoke-тест логина.
+уведомления, оптимизация батареи и OEM-автозапуск (Android), жёсткий сброс
+ключей по `key_request` и smoke-тест логина.
 
 ## Структура
 
@@ -186,6 +187,7 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
     │   ├── untrusted_provider.dart — TOFU-диалог подтверждения ключа
     │   ├── security_notice_provider.dart — баннер «ключ безопасности изменился»
     │   ├── notifications_provider.dart — in-app уведомления
+│   ├── battery_optimization_provider.dart — статус оптимизации батареи и разовый промпт
     │   ├── unread_provider.dart   — непрочитанные
     │   ├── history_provider.dart  — срок хранения истории
     │   ├── theme_provider.dart    — тёмная/светлая тема
@@ -214,7 +216,8 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
         ├── open_external.dart     — открытие файлов (gio на Linux, url_launcher/open на macOS, fallback OpenFilex)
         ├── video_thumb.dart       — кадр-превью для видео (video_thumbnail / ffmpeg)
         ├── link_preview.dart      — загрузка og-метаданных и картинки превью
-        └── link_preview_store.dart — белый список доменов и бессрочный кэш превью
+        ├── link_preview_store.dart — белый список доменов и бессрочный кэш превью
+        └── battery_optimization.dart — MethodChannel `tiho/battery` (оптимизация батареи, автозапуск)
 
 ## Что реализовано
 
@@ -250,6 +253,7 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
 - Аватарки пользователей и групп: кроп, сжатие 512×512, кэш по версии.
 - Presence: онлайн-статусы участников (`presence_query`).
 - Уведомления: in-app баннер о новом сообщении в другом чате и системные уведомления, когда приложение не на переднем плане: Android — foreground service (FGS), Linux — `flutter_local_notifications`, macOS — Notification Center; общая настройка «Уведомления в фоне» на всех платформах; клик по уведомлению открывает чат.
+- Android: запрос отключения оптимизации батареи (системный диалог, один раз при входе) и быстрый переход к OEM-настройкам автозапуска (Xiaomi/HyperOS, Huawei/Honor, Oppo/Realme, Vivo, Samsung, Asus; фоллбек — страница приложения); раздел «Работа в фоне» в настройках.
 - Настройки: тёмная тема, размер шрифта (мелкий/средний/крупный).
 - Превью ссылок: карточка под сообщением (og:image, заголовок, описание, домен),
   тап по карточке открывает ссылку в браузере.

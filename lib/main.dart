@@ -7,6 +7,7 @@ import 'package:libsignal/libsignal.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'providers/auth_provider.dart';
+import 'providers/battery_optimization_provider.dart';
 import 'providers/font_scale_provider.dart';
 import 'providers/notifications_provider.dart';
 import 'providers/theme_provider.dart';
@@ -14,6 +15,7 @@ import 'screens/chat_list_screen.dart';
 import 'screens/chat_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/superseded_screen.dart';
+import 'services/battery_optimization.dart';
 import 'services/system_notifications.dart';
 import 'widgets/in_app_banner.dart';
 import 'window_state.dart';
@@ -244,6 +246,43 @@ class _RootState extends ConsumerState<_Root> {
     super.dispose();
   }
 
+  /// Диалог «отключите оптимизацию батареи» (Android, один раз за установку).
+  ///
+  /// Сначала короткое объяснение, затем системный диалог; если прошивка его
+  /// не открыла (часть OEM) — сразу OEM-страница «Автозапуск».
+  Future<void> _showBatteryOptimizationDialog() async {
+    ref.read(batteryOptimizationPromptProvider.notifier).dismiss();
+    final ctx = navigatorKey.currentContext;
+    if (ctx == null || !mounted) return;
+    final disable = await showDialog<bool>(
+      context: ctx,
+      builder: (dctx) => AlertDialog(
+        title: const Text('Сообщения в фоне'),
+        content: const Text(
+          'Чтобы сообщения приходили, когда приложение свёрнуто, разрешите '
+          '«Тихому» работать в фоне — отключите для него оптимизацию '
+          'батареи. На Xiaomi/HyperOS также включите «Автозапуск».',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dctx).pop(false),
+            child: const Text('Позже'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dctx).pop(true),
+            child: const Text('Отключить'),
+          ),
+        ],
+      ),
+    );
+    if (disable != true) return;
+    final opened =
+        await BatteryOptimization.requestDisableBatteryOptimization();
+    // Прошивка не открыла стандартный диалог — ведём на «Автозапуск».
+    if (!opened) await BatteryOptimization.openAutoStartSettings();
+    ref.invalidate(batteryOptimizationIgnoringProvider);
+  }
+
   @override
   Widget build(BuildContext context) {
     final auth = ref.watch(authProvider);
@@ -253,6 +292,16 @@ class _RootState extends ConsumerState<_Root> {
     // Поэтому Stack внутри `_Root` баннер поверх чата показать не может.
     ref.listen<BannerData?>(notificationProvider, (prev, next) {
       _BannerOverlay.instance.show(next);
+    });
+
+    // Android: один раз предлагаем отключить оптимизацию батареи (флаг
+    // поднимает auth_provider при старте FGS, не из build — показываем после
+    // кадра, чтобы не трогать дерево во время сборки).
+    ref.listen<bool>(batteryOptimizationPromptProvider, (prev, next) {
+      if (!next) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _showBatteryOptimizationDialog();
+      });
     });
 
     // Холодный старт по тапу на системное уведомление: как только вход

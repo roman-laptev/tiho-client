@@ -1,19 +1,25 @@
 package com.example.messenger_client
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-// MainActivity + два MethodChannel:
+// MainActivity + три MethodChannel:
 // - tiho/notifications: requestPermission, show, getInitialChatId,
 //   notificationTap (тап по уведомлению при уже запущенном приложении);
-// - tiho/background: start/stop foreground service (держит сокет в фоне).
+// - tiho/background: start/stop foreground service (держит сокет в фоне);
+// - tiho/battery: статус оптимизации батареи, системный диалог её отключения
+//   и OEM-страница «Автозапуск» (без этого HyperOS/MIUI морозят FGS в фоне).
 class MainActivity : FlutterActivity() {
     private var notificationsChannel: MethodChannel? = null
 
@@ -86,6 +92,131 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+
+        // Оптимизация батареи и OEM-«Автозапуск»: без отключённой оптимизации
+        // прошивки вроде HyperOS/MIUI морозят foreground service и сообщения
+        // в фоне не приходят.
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "tiho/battery",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isIgnoringBatteryOptimizations" -> {
+                    result.success(isIgnoringBatteryOptimizations())
+                }
+                "requestDisableBatteryOptimization" -> {
+                    result.success(requestDisableBatteryOptimization())
+                }
+                "openAutoStartSettings" -> {
+                    result.success(openAutoStartSettings())
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    // Исключено ли приложение из оптимизации батареи (true — система не
+    // ограничивает фоновую работу).
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(PowerManager::class.java) ?: return false
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    // Системный диалог «Отключить оптимизацию батареи?». Возвращает true,
+    // если диалог (или список настроек оптимизации) удалось открыть.
+    private fun requestDisableBatteryOptimization(): Boolean {
+        if (isIgnoringBatteryOptimizations()) return true
+        try {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName"),
+            )
+            startActivity(intent)
+            return true
+        } catch (e: Exception) {
+            Log.w("Tiho", "requestIgnoreBatteryOptimizations failed: ${e.javaClass.simpleName}")
+        }
+        // Прошивка не поддержала диалог (или нет разрешения) — открываем
+        // общий список «Оптимизация батареи»: приложение пользователь найдёт сам.
+        return try {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            true
+        } catch (e: Exception) {
+            Log.w("Tiho", "battery optimization settings failed: ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
+    // OEM-страница «Автозапуск» (Xiaomi/HyperOS, Huawei, Oppo, Vivo, Samsung
+    // и др.). Если ни одна OEM-активность не открылась — фоллбек на страницу
+    // приложения в системных настройках (там тоже есть «Батарея»/«Автозапуск»).
+    private fun openAutoStartSettings(): Boolean {
+        val components = listOf(
+            // Xiaomi / HyperOS / MIUI.
+            ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity",
+            ),
+            // Huawei / Honor.
+            ComponentName(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            ),
+            ComponentName(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.optimize.process.ProtectActivity",
+            ),
+            // Oppo / Realme / ColorOS.
+            ComponentName(
+                "com.oppo.safe",
+                "com.oppo.safe.permission.startup.StartupAppListActivity",
+            ),
+            ComponentName(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+            ),
+            // Vivo.
+            ComponentName(
+                "com.vivo.permissionmanager",
+                "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+            ),
+            // Samsung.
+            ComponentName(
+                "com.samsung.android.lool",
+                "com.samsung.android.sm.ui.battery.BatteryActivity",
+            ),
+            // Asus.
+            ComponentName(
+                "com.asus.mobilemanager",
+                "com.asus.mobilemanager.autostart.AutoStartActivity",
+            ),
+        )
+        for (component in components) {
+            try {
+                // Проверяем именно запуском: resolveActivity на Android 11+
+                // вернёт null для «невидимых» пакетов без <queries>.
+                val intent = Intent().apply {
+                    this.component = component
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                return true
+            } catch (e: Exception) {
+                // Этой активности нет на прошивке — пробуем следующую.
+            }
+        }
+        return try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+            true
+        } catch (e: Exception) {
+            Log.w("Tiho", "app details settings failed: ${e.javaClass.simpleName}")
+            false
         }
     }
 

@@ -18,6 +18,7 @@ import '../services/media_service.dart';
 import '../services/server_config.dart';
 import '../services/signal_service.dart';
 import '../services/system_notifications.dart';
+import 'battery_optimization_provider.dart';
 import 'client_slot.dart';
 import 'data_providers.dart';
 import 'notifications_provider.dart';
@@ -211,6 +212,12 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
     final enabled = ref.read(backgroundNotificationsEnabledProvider);
     if (state.value is AuthAuthenticated && enabled) {
       unawaited(SystemNotifications.startBackground());
+      // Android: если оптимизация батареи включена — один раз предлагаем её
+      // отключить (иначе прошивка вроде HyperOS морозит FGS и сообщения в
+      // фоне не приходят). Условия и флаг «уже спрашивали» — в notifier.
+      unawaited(
+        ref.read(batteryOptimizationPromptProvider.notifier).maybePrompt(),
+      );
     } else {
       unawaited(SystemNotifications.stopBackground());
     }

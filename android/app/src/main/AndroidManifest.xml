@@ -8,6 +8,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Просьба отключить оптимизацию батареи (Android 6+): без неё прошивки
+         вроде HyperOS/MIUI морозят foreground service в фоне и сообщения
+         перестают приходить. Нужно для системного диалога
+         ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />

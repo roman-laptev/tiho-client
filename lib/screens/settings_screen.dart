@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/avatar_versions.dart';
 import '../providers/auth_provider.dart';
+import '../providers/battery_optimization_provider.dart';
 import '../providers/data_providers.dart';
 import '../providers/font_scale_provider.dart';
 import '../providers/history_provider.dart';
@@ -13,6 +14,7 @@ import '../providers/server_config_provider.dart';
 import '../providers/smiley_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/avatar_service.dart';
+import '../services/battery_optimization.dart';
 import '../services/history_service.dart';
 import '../services/link_preview_store.dart';
 import '../services/server_config.dart';
@@ -96,6 +98,12 @@ class SettingsScreen extends ConsumerWidget {
                   .read(backgroundNotificationsEnabledProvider.notifier)
                   .set(v),
             ),
+          // Android: фоновая работа зависит от оптимизации батареи и
+          // OEM-«Автозапуска» (HyperOS/MIUI и др. морозят FGS в фоне).
+          if (BatteryOptimization.isSupported) ...[
+            const Divider(),
+            const _BackgroundPermissionSection(),
+          ],
           const Divider(),
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -163,6 +171,107 @@ class SettingsScreen extends ConsumerWidget {
           const _ServerSection(),
         ],
       ),
+    );
+  }
+}
+
+/// Раздел «Работа в фоне» (только Android): статус оптимизации батареи и
+/// переходы в системные настройки.
+///
+/// Прошивки вроде HyperOS/MIUI морозят foreground service, пока приложение не
+/// исключено из оптимизации батареи (и не разрешён «Автозапуск») — тогда
+/// сообщения в фоне перестают приходить. Статус перечитывается при возврате
+/// в приложение из системных настроек.
+class _BackgroundPermissionSection extends ConsumerStatefulWidget {
+  const _BackgroundPermissionSection();
+
+  @override
+  ConsumerState<_BackgroundPermissionSection> createState() =>
+      _BackgroundPermissionSectionState();
+}
+
+class _BackgroundPermissionSectionState
+    extends ConsumerState<_BackgroundPermissionSection> {
+  /// Возврат в приложение из системных настроек: перечитываем статус.
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _refresh);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  void _refresh() {
+    ref.invalidate(batteryOptimizationIgnoringProvider);
+  }
+
+  /// Просим отключить оптимизацию батареи; если прошивка не открыла
+  /// стандартный диалог — сразу открываем OEM-страницу «Автозапуск».
+  Future<void> _disableOptimization() async {
+    final opened =
+        await BatteryOptimization.requestDisableBatteryOptimization();
+    if (!opened) await BatteryOptimization.openAutoStartSettings();
+    _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final status = ref.watch(batteryOptimizationIgnoringProvider);
+    // null — статус ещё не прочитан (канал отвечает асинхронно).
+    final allowed = status.value;
+    final hintStyle = TextStyle(
+      fontSize: 16,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: Text('Работа в фоне', style: TextStyle(fontSize: 28)),
+        ),
+        ListTile(
+          title: const Text(
+            'Разрешить работу в фоне',
+            style: TextStyle(fontSize: 22),
+          ),
+          subtitle: Text(switch (allowed) {
+            null => 'Проверяем…',
+            true =>
+              'Оптимизация батареи отключена — система не ограничивает '
+                  'фоновую работу',
+            false =>
+              'Оптимизация батареи включена — сообщения в фоне могут '
+                  'не приходить. Нажмите, чтобы отключить',
+          }, style: hintStyle),
+          trailing: switch (allowed) {
+            null => null,
+            true => const Icon(Icons.check_circle_outline),
+            false => const Icon(Icons.warning_amber_outlined),
+          },
+          onTap: allowed == false ? _disableOptimization : null,
+        ),
+        ListTile(
+          title: const Text('Автозапуск', style: TextStyle(fontSize: 22)),
+          subtitle: Text(
+            'Xiaomi/HyperOS, Huawei и другие: разрешите приложению '
+            'запускаться в фоне',
+            style: hintStyle,
+          ),
+          trailing: const Icon(Icons.open_in_new, size: 20),
+          onTap: () async {
+            await BatteryOptimization.openAutoStartSettings();
+            _refresh();
+          },
+        ),
+        const SizedBox(height: 8),
+      ],
     );
   }
 }
