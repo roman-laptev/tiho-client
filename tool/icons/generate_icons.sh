@@ -36,4 +36,19 @@ python3 tool/icons/make_monochrome.py "$SRC" "$RES"
 mkdir -p "$(dirname "$LINUX_ICON")"
 magick "$SRC" -filter Lanczos -resize 256x256 -strip "PNG24:${LINUX_ICON}"
 
+# Web (PWA): favicon и обычные иконки — полная картинка.
+WEB="web"
+mkdir -p "${WEB}/icons"
+magick "$SRC" -filter Lanczos -resize 16x16 -strip "PNG24:${WEB}/favicon.png"
+for size in 192 512; do
+  magick "$SRC" -filter Lanczos -resize "${size}x${size}" -strip \
+    "PNG24:${WEB}/icons/Icon-${size}.png"
+done
+
+# Web maskable: кит с солнцем и так в центральной (безопасной) зоне, поэтому
+# берём полную картинку без полей — иначе по краям видна рамка другого тона.
+for size in 192 512; do
+  cp "${WEB}/icons/Icon-${size}.png" "${WEB}/icons/Icon-maskable-${size}.png"
+done
+
 echo "Готово: иконки обновлены."
