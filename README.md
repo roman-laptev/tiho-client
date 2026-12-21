@@ -8,8 +8,8 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
 
 ## Релизы
 
-Последний релиз: [v1.2.1](https://github.com/roman-laptev/tiho-client/releases/latest)
-— `tiho-client-1.2.1-linux-x64.tar.gz`, `tiho-client-1.2.1-android.apk`,
+Последний релиз: [v1.3.0](https://github.com/roman-laptev/tiho-client/releases/latest)
+— `tiho-client-1.3.0-linux-x64.tar.gz`, `tiho-client-1.3.0-android.apk`,
 `install.sh`, SHA256-суммы.
 
 Установка Linux-версии (x86_64):
@@ -19,7 +19,7 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
     sudo ./install.sh
 
 Android: скачайте APK из релиза и установите
-(`adb install -r tiho-client-1.2.1-android.apk`). Подробно —
+(`adb install -r tiho-client-1.3.0-android.apk`). Подробно —
 [INSTALL.md](INSTALL.md).
 
 ## Поддерживаемые платформы
@@ -158,10 +158,11 @@ Xcode (нужен пароль) или задайте `DEVELOPER_DIR` на вр�
 
     flutter test integration_test/macos_keychain_smoke_test.dart -d macos
 
-Сейчас — 23 файла / 247 тестов: libsignal (PQXDH, Double Ratchet, Sender Keys,
+Сейчас — 29 файлов / 269 тестов: libsignal (PQXDH, Double Ratchet, Sender Keys,
 TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES-256-GCM),
 уведомления, оптимизация батареи и OEM-автозапуск (Android), жёсткий сброс
-ключей по `key_request` и smoke-тест логина.
+ключей по `key_request`, метрики/цвета аватарок, версия клиента и smoke-тест
+логина.
 
 ## Структура
 
@@ -250,11 +251,13 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
 - Реакции: эмодзи-пикер, одна реакция на пользователя на сообщение.
 - Медиа: отправка фото/видео/файлов, upload/download, полноэкранный просмотр;
   файлы шифруются AES-256-GCM, ключ — внутри E2E-сообщения.
-- Аватарки пользователей и групп: кроп, сжатие 512×512, кэш по версии.
+- Аватарки пользователей и групп: кроп, сжатие 512×512, кэш по версии;
+  заглушки красятся детерминированно по id, диаметр следует за размером шрифта.
 - Presence: онлайн-статусы участников (`presence_query`).
 - Уведомления: in-app баннер о новом сообщении в другом чате и системные уведомления, когда приложение не на переднем плане: Android — foreground service (FGS), Linux — `flutter_local_notifications`, macOS — Notification Center; общая настройка «Уведомления в фоне» на всех платформах; клик по уведомлению открывает чат.
 - Android: запрос отключения оптимизации батареи (системный диалог, один раз при входе) и быстрый переход к OEM-настройкам автозапуска (Xiaomi/HyperOS, Huawei/Honor, Oppo/Realme, Vivo, Samsung, Asus; фоллбек — страница приложения); раздел «Работа в фоне» в настройках.
-- Настройки: тёмная тема, размер шрифта (мелкий/средний/крупный).
+- Настройки: тёмная тема, размер шрифта (мелкий/средний/крупный); под строкой
+  «Настройки» в списке чатов — версия клиента (`ver. 1.3.0 (5) release`).
 - Превью ссылок: карточка под сообщением (og:image, заголовок, описание, домен),
   тап по карточке открывает ссылку в браузере.
 - Превью видео: кадр-превью в списке чатов, в reply и в баббле (Linux/macOS — через `ffmpeg`, на macOS без него — Quick Look).
