@@ -8,8 +8,9 @@ enum FontScale { small, medium, large }
 
 /// Телефон (Android/iOS): экран в 2.5–3 раза уже десктопного окна, и те же
 /// логические пиксели выглядят крупнее. Для таких платформ шкала сдвинута
-/// вниз, чтобы даже «Крупный» не был избыточным.
-bool get _isMobilePlatform =>
+/// вниз, чтобы даже «Крупный» не был избыточным. Публичный, потому что
+/// платформа нужна и в `widgets/avatar_metrics.dart` (база роста аватарок).
+bool get isMobilePlatform =>
     defaultTargetPlatform == TargetPlatform.android ||
     defaultTargetPlatform == TargetPlatform.iOS;
 
@@ -20,7 +21,7 @@ extension FontScaleX on FontScale {
   /// размером Telegram Desktop.
   /// Телефон: 0.65 / 0.75 / 0.85 — прежний «Мелкий» (0.85) стал «Крупным».
   double get factor {
-    if (_isMobilePlatform) {
+    if (isMobilePlatform) {
       switch (this) {
         case FontScale.small:
           return 0.65;

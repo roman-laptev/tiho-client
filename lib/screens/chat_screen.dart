@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart' show Value;
 import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
@@ -44,6 +45,7 @@ import '../services/open_external.dart';
 import '../services/smiley_map.dart';
 import '../services/video_thumb.dart';
 import '../widgets/avatar_cropper.dart';
+import '../widgets/avatar_metrics.dart';
 import '../widgets/group_avatar.dart';
 import '../widgets/link_preview_card.dart';
 import '../widgets/typing_text.dart';
@@ -1687,22 +1689,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     // нижний отступ, чтобы последнее сообщение оставалось над панелью.
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncComposerHeight());
 
+    // Аватарка в шапке — чуть больше текстовой ячейки «имя 24 + статус 14»
+    // (как в Телеграме): 1.2 от высоты ячейки. Под неё поднимаем и шапку,
+    // иначе при крупном шрифте аватарка упирается в края AppBar.
+    final headerAvatar = avatarDiameterFor(context, const [24, 14]) * 1.2;
+    final appBarHeight = math.max(56.0, headerAvatar + 12);
+
     return Scaffold(
       backgroundColor: isDark ? _darkBg : null,
       appBar: AppBar(
         backgroundColor: isDark ? _darkBg : null,
+        toolbarHeight: appBarHeight,
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             // Аватарка собеседника в шапке чата; у группы — аватарка группы
             // (тап по ней меняет аватарку, как в профиле).
             if (opponentId != null) ...[
-              UserAvatar(clientId: opponentId, radius: 16),
+              UserAvatar(clientId: opponentId, radius: headerAvatar / 2),
               const SizedBox(width: 8),
             ] else if (isGroup) ...[
               GestureDetector(
                 onTap: _uploading ? null : _pickAndUploadGroupAvatar,
-                child: GroupAvatar(chatId: widget.chatId, radius: 16),
+                child: GroupAvatar(
+                  chatId: widget.chatId,
+                  radius: headerAvatar / 2,
+                ),
               ),
               const SizedBox(width: 8),
             ],
@@ -2134,21 +2146,55 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                     final online = info?.online ?? false;
                     final lastSeen = info?.lastSeen ?? 0;
                     final name = displayNameOf(_profiles(), id);
-                    return ListTile(
-                      leading: UserAvatar(clientId: id, radius: 20),
-                      title: Text(
-                        name,
-                        style: const TextStyle(fontSize: 20),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        presenceStatusText(online: online, lastSeen: lastSeen),
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: online
-                              ? Colors.green
-                              : (isDark ? _darkPreview : Colors.black54),
+                    // Своя компактная строка вместо ListTile: двухстрочный
+                    // ListTile (72/64 px) выглядел разряженно. Держим высоту
+                    // как у однострочного ListTile в шторке «Переслать»:
+                    // 56 px + поправка плотности платформы (на Linux −8 → 48).
+                    // Аватарка здесь фиксированная (40 px) — шторки не
+                    // масштабируем.
+                    final rowHeight =
+                        56.0 +
+                        Theme.of(ctx).visualDensity.baseSizeAdjustment.dy;
+                    return ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: rowHeight),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          children: [
+                            UserAvatar(clientId: id, radius: 20),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    name,
+                                    style: const TextStyle(fontSize: 20),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  Text(
+                                    presenceStatusText(
+                                      online: online,
+                                      lastSeen: lastSeen,
+                                    ),
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: online
+                                          ? Colors.green
+                                          : (isDark
+                                                ? _darkPreview
+                                                : Colors.black54),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     );

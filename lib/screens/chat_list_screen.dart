@@ -15,6 +15,7 @@ import '../providers/typing_provider.dart';
 import '../providers/unread_provider.dart';
 import '../services/server_config.dart';
 import '../services/video_thumb.dart';
+import '../widgets/avatar_metrics.dart';
 import '../widgets/group_avatar.dart';
 import '../widgets/typing_text.dart';
 import '../widgets/user_avatar.dart';
@@ -235,47 +236,12 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                   lastMsg.from != myId &&
                   lastMsg.seq > myUpTo;
 
-              return ListTile(
-                // Аватарка: у группы — аватарка группы (или иконка),
-                // у личного чата — собеседник.
-                leading: group
-                    ? GroupAvatar(chatId: chat.chatId, radius: 20)
-                    : UserAvatar(clientId: opponent, radius: 20),
-                title: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // Длинное имя обрезаем многоточием: место справа занято
-                    // временем и бейджем непрочитанных (trailing), они должны
-                    // помещаться на экран при любой длине имени.
-                    Flexible(
-                      child: Text(
-                        chatTitle,
-                        style: nameStyle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    if (online) const OnlineDot(),
-                  ],
-                ),
-                subtitle: _buildPreview(
-                  lastMsg,
-                  previewStyle.copyWith(
-                    fontWeight: unread ? FontWeight.bold : FontWeight.normal,
-                    color: typingText.isEmpty
-                        ? null
-                        : (isDark ? _darkTyping : Colors.blue),
-                  ),
-                  isDark,
-                  author: showAuthor ? displayNameOf(profiles, lastFrom) : null,
-                  typingText: typingText,
-                ),
-                trailing: _buildTrailing(
-                  lastMsg,
-                  unreadCounts[chat.chatId] ?? 0,
-                  isDark,
-                ),
+              // Своя строка вместо ListTile: ListTile жёстко ограничивает
+              // leading по высоте (48 px на Linux / 56 px на Android), а
+              // аватарка должна расти вместе с текстом (см. avatar_metrics).
+              // Диаметр = высота текстовой ячейки «имя 28 + превью 20».
+              final avatarDiameter = avatarDiameterFor(context, const [28, 20]);
+              return InkWell(
                 onTap: () {
                   Navigator.of(context).push(
                     MaterialPageRoute(
@@ -290,6 +256,78 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                     ),
                   );
                 },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      // Аватарка: у группы — аватарка группы (или иконка),
+                      // у личного чата — собеседник.
+                      group
+                          ? GroupAvatar(
+                              chatId: chat.chatId,
+                              radius: avatarDiameter / 2,
+                            )
+                          : UserAvatar(
+                              clientId: opponent,
+                              radius: avatarDiameter / 2,
+                            ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                // Длинное имя обрезаем многоточием: место
+                                // справа занято временем и бейджем
+                                // непрочитанных (trailing), они должны
+                                // помещаться на экран при любой длине имени.
+                                Flexible(
+                                  child: Text(
+                                    chatTitle,
+                                    style: nameStyle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                if (online) const OnlineDot(),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            _buildPreview(
+                              lastMsg,
+                              previewStyle.copyWith(
+                                fontWeight: unread
+                                    ? FontWeight.bold
+                                    : FontWeight.normal,
+                                color: typingText.isEmpty
+                                    ? null
+                                    : (isDark ? _darkTyping : Colors.blue),
+                              ),
+                              isDark,
+                              author: showAuthor
+                                  ? displayNameOf(profiles, lastFrom)
+                                  : null,
+                              typingText: typingText,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      _buildTrailing(
+                        lastMsg,
+                        unreadCounts[chat.chatId] ?? 0,
+                        isDark,
+                      ),
+                    ],
+                  ),
+                ),
               );
             },
           );
@@ -315,11 +353,9 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
       color: isDark ? _darkPreview : Colors.black54,
     );
 
-    // Высота строки ListTile ограничена, поэтому колонку сжимаем по
-    // содержимому (mainAxisSize.min) и не даём ей переполниться.
-    // На Linux ListTile ограничивает trailing высотой 48 px (compact-плотность),
-    // и при крупном шрифте колонка не влезает на пару пикселей — FittedBox
-    // пропорционально поджимает её только при нехватке места.
+    // Колонку сжимаем по содержимому (mainAxisSize.min): высоту строки
+    // задаёт аватарка/текст, а не trailing. FittedBox страхует от
+    // переполнения, если колонка окажется выше строки.
     // Место под кружок резервируем ВСЕГДА (даже когда непрочитанных нет),
     // иначе при появлении бейджа время прыгает вверх.
     return FittedBox(

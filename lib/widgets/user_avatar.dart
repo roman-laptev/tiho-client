@@ -131,6 +131,9 @@ class _UserAvatarState extends ConsumerState<UserAvatar> {
       alignment: Alignment.center,
       child: Text(
         letter,
+        // Аватарка уже масштабируется вместе со шрифтом, поэтому букву
+        // дополнительно не масштабируем (иначе она растёт «в квадрате»).
+        textScaler: TextScaler.noScaling,
         style: TextStyle(
           fontSize: size * 0.45,
           fontWeight: FontWeight.w600,

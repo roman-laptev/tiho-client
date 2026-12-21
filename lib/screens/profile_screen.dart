@@ -12,6 +12,7 @@ import '../providers/server_config_provider.dart';
 import '../providers/profiles_provider.dart';
 import '../services/avatar_service.dart';
 import '../widgets/avatar_cropper.dart';
+import '../widgets/avatar_metrics.dart';
 import '../widgets/user_avatar.dart';
 
 /// Экран «Профиль»: аватарка, имя (client_id) и кнопки смены имени/аватарки.
@@ -41,6 +42,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final myId = ref.watch(clientIdProvider) ?? '';
     final profiles = ref.watch(profilesProvider).value ?? const {};
     final name = displayNameOf(profiles, myId);
+    // Аватарка профиля растёт вместе со шрифтом, но умеренно: база 96 px,
+    // потолок 150 px (см. avatar_metrics).
+    final avatarDiameter = (96 * fontGrowth(context)).clamp(96.0, 150.0);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Профиль')),
@@ -54,7 +58,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 // Тап по аватарке — смена.
                 GestureDetector(
                   onTap: _uploading ? null : _pickAndUploadAvatar,
-                  child: UserAvatar(clientId: myId, radius: 48),
+                  child: UserAvatar(clientId: myId, radius: avatarDiameter / 2),
                 ),
                 // Индикатор загрузки поверх аватарки.
                 if (_uploading)
