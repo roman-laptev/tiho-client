@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/database.dart';
+import '../providers/app_version_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/data_providers.dart';
 import '../providers/notifications_provider.dart';
@@ -179,16 +180,24 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
             itemCount: list.length + 1,
             itemBuilder: (context, i) {
               if (i == list.length) {
+                // Строка «Настройки» повторяет геометрию строк чатов: слева
+                // круглая иконка диаметром с аватарку, справа имя 28 и
+                // подпись версии 20 (стиль превью сообщения). ListTile не
+                // подходит: он режет leading по высоте (48 px на Linux /
+                // 56 px на Android), и шестерёнка не растёт со шрифтом
+                // (см. avatar_metrics).
+                final settingsDiameter = avatarDiameterFor(context, const [
+                  28,
+                  20,
+                ]);
+                // Версия клиента: пока провайдер грузится — пустая строка,
+                // высота строки от этого не прыгает (текст той же высоты).
+                final versionLabel = ref.watch(appVersionProvider).value ?? '';
                 return Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     const Divider(height: 1),
-                    ListTile(
-                      leading: const Icon(Icons.settings, size: 28),
-                      title: const Text(
-                        'Настройки',
-                        style: TextStyle(fontSize: 28),
-                      ),
+                    InkWell(
                       onTap: () {
                         Navigator.of(context).push(
                           MaterialPageRoute(
@@ -196,6 +205,42 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                           ),
                         );
                       },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            _SettingsIcon(
+                              diameter: settingsDiameter,
+                              isDark: isDark,
+                            ),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Настройки',
+                                    style: nameStyle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    versionLabel,
+                                    style: previewStyle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 );
@@ -644,6 +689,30 @@ class OnlineDot extends StatelessWidget {
         color: Colors.green,
         shape: BoxShape.circle,
       ),
+    );
+  }
+}
+
+/// Круглая «аватарка» строки «Настройки»: нейтральный серый круг с белой
+/// шестерёнкой. Диаметр совпадает с аватарками чатов и повторяет масштаб
+/// шрифта из Настроек (см. avatar_metrics).
+class _SettingsIcon extends StatelessWidget {
+  const _SettingsIcon({required this.diameter, required this.isDark});
+
+  final double diameter;
+  final bool isDark;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: diameter,
+      height: diameter,
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF616161) : const Color(0xFF757575),
+        shape: BoxShape.circle,
+      ),
+      alignment: Alignment.center,
+      child: Icon(Icons.settings, size: diameter * 0.55, color: Colors.white),
     );
   }
 }

@@ -59,6 +59,11 @@ dependencies:
   # (`tiho/notifications`, FGS + Swift), плагин там не используется.
   # 23.x требует compileSdk 37 (в проекте 36) — держимся ветки 22.x.
   flutter_local_notifications: ">=22.0.0 <23.0.0"
+  # Версия/номер сборки клиента для строки «Настройки» в списке чатов
+  # (Android: versionName/versionCode из манифеста, Linux:
+  # data/flutter_assets/version.json). Flutter генерирует оба значения из
+  # `version:` в pubspec.yaml, поэтому новая версия подхватывается сама.
+  package_info_plus: ^9.0.1
 
 # SQLCipher вместо обычного SQLite: package:sqlite3 скачивает готовый
 # бинарник с шифрованием (см. doc/hook.md в пакете sqlite3).
