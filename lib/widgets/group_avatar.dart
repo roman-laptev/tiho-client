@@ -11,6 +11,7 @@ import '../providers/data_providers.dart';
 import '../providers/server_config_provider.dart';
 import '../screens/chat_list_screen.dart' show chatsProvider;
 import '../services/avatar_service.dart';
+import 'avatar_colors.dart';
 
 /// Круглая аватарка группы.
 ///
@@ -126,18 +127,15 @@ class _GroupAvatarState extends ConsumerState<GroupAvatar> {
     );
   }
 
-  /// Заглушка: иконка группы на фоне primaryContainer.
+  /// Заглушка: иконка группы на цвете по `chat_id` (цвет детерминированный,
+  /// иконка белая — палитра подобрана под белый цвет, см. avatar_colors).
   Widget _placeholder(double size) {
     return Container(
       width: size,
       height: size,
-      color: Theme.of(context).colorScheme.primaryContainer,
+      color: avatarColorFor(widget.chatId),
       alignment: Alignment.center,
-      child: Icon(
-        Icons.group,
-        size: size * 0.55,
-        color: Theme.of(context).colorScheme.onPrimaryContainer,
-      ),
+      child: Icon(Icons.group, size: size * 0.55, color: Colors.white),
     );
   }
 }

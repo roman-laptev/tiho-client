@@ -10,6 +10,7 @@ import '../providers/data_providers.dart';
 import '../providers/server_config_provider.dart';
 import '../providers/profiles_provider.dart';
 import '../services/avatar_service.dart';
+import 'avatar_colors.dart';
 
 /// Круглая аватарка пользователя.
 ///
@@ -123,11 +124,13 @@ class _UserAvatarState extends ConsumerState<UserAvatar> {
     );
   }
 
+  /// Заглушка: буква на цвете по `client_id` (цвет детерминированный,
+  /// буква белая — палитра подобрана под белый текст, см. avatar_colors).
   Widget _placeholder(String letter, double size) {
     return Container(
       width: size,
       height: size,
-      color: Theme.of(context).colorScheme.primaryContainer,
+      color: avatarColorFor(widget.clientId),
       alignment: Alignment.center,
       child: Text(
         letter,
@@ -137,7 +140,7 @@ class _UserAvatarState extends ConsumerState<UserAvatar> {
         style: TextStyle(
           fontSize: size * 0.45,
           fontWeight: FontWeight.w600,
-          color: Theme.of(context).colorScheme.onPrimaryContainer,
+          color: Colors.white,
         ),
       ),
     );
