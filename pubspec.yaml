@@ -64,6 +64,7 @@ dependencies:
   # data/flutter_assets/version.json). Flutter генерирует оба значения из
   # `version:` в pubspec.yaml, поэтому новая версия подхватывается сама.
   package_info_plus: ^9.0.1
+  flutter_webrtc: ^1.8.0
 
 # SQLCipher вместо обычного SQLite: package:sqlite3 скачивает готовый
 # бинарник с шифрованием (см. doc/hook.md в пакете sqlite3).

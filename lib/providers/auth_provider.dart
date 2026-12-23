@@ -19,6 +19,7 @@ import '../services/server_config.dart';
 import '../services/signal_service.dart';
 import '../services/system_notifications.dart';
 import 'battery_optimization_provider.dart';
+import 'call_provider.dart';
 import 'client_slot.dart';
 import 'data_providers.dart';
 import 'notifications_provider.dart';
@@ -263,6 +264,8 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
       MediaService.uploadCache.clear();
       await ref.read(wsClientProvider).disconnect();
       ref.read(clientIdProvider.notifier).set(null);
+      // Адреса ICE-серверов принадлежат прошлому серверу.
+      ref.read(iceServersProvider.notifier).clear();
     }
     if (target != null) {
       await ref.read(serverConfigProvider.notifier).save(target);
@@ -333,6 +336,9 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
     await ref.read(wsClientProvider).disconnect();
     ref.read(clientIdProvider.notifier).set(null);
     ref.read(authTokenProvider.notifier).set(null);
+    // Звонок и адреса ICE-серверов принадлежат прошлой сессии.
+    ref.read(iceServersProvider.notifier).clear();
+    ref.invalidate(callProvider);
     // Экран логина перечитает последний clientId и имя файла базы.
     ref.invalidate(lastClientIdProvider);
     _token = null;
@@ -451,6 +457,15 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
 
     ref.read(clientIdProvider.notifier).set(clientId);
     unawaited(_rememberLastClient(clientId));
+    // URL STUN/TURN для звонков (PROTOCOL.md §4.2). Сервер отдаёт их без
+    // credentials — клиент подставляет clientId и bearer-токен сам.
+    final iceRaw = frame['ice_servers'] as List<dynamic>? ?? const <dynamic>[];
+    ref
+        .read(iceServersProvider.notifier)
+        .set(iceRaw.whereType<String>().map((u) => u.trim()).toList());
+    // Поднимаем провайдер звонков: без живого подписчика входящий
+    // `call_offer` после входа никто не обработает.
+    ref.read(callProvider);
     // Берём БД напрямую по clientId: databaseProvider мог закэшировать null
     // (clientId был null при старте), и ref.read вернул бы устаревшее значение.
     final db = ref.read(databaseProvider) ?? AppDatabase(_dbKeyFor(clientId));

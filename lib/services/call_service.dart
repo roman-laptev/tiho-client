@@ -1,0 +1,784 @@
+/// Голосовые звонки 1-на-1: WebRTC-клиент и signaling (PROTOCOL.md §4.13).
+///
+/// Модуль 3: сервис не знает про UI и про WebSocket — исходящие кадры уходят
+/// через колбэк `send` (обычно `WsClient.send`), входящие передаются методами
+/// `handle*`. Это позволяет тестировать логику звонка без реального WebRTC и
+/// сети (фейковая реализация [CallRtc]).
+library;
+
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter_webrtc/flutter_webrtc.dart' as webrtc;
+
+/// Таймаут звонка без ответа. Совпадает с серверным (PROTOCOL.md §4.13.3
+/// п.2): 30 с без `call_answer` — звонок завершается.
+const Duration kCallTimeout = Duration(seconds: 30);
+
+/// Таймаут установления ICE-соединения после `call_answer`. Страховка от
+/// «зависшего» звонка, если платформа не прислала состояние connected.
+const Duration kCallConnectTimeout = Duration(seconds: 30);
+
+/// Порт TURN/STUN по умолчанию — для фолбэка, когда сервер не прислал
+/// `ice_servers` в `auth_ok`.
+const int kDefaultTurnPort = 3478;
+
+/// Состояния звонка.
+///
+/// `idle → calling → ringing → connected → ended`:
+/// - [calling] — исходящий звонок: offer отправлен, ждём answer;
+/// - [ringing] — входящий звонок: получили `call_offer`, ждём решения
+///   пользователя («Принять» / «Отклонить»);
+/// - [connected] — ICE-соединение установлено, звук идёт;
+/// - [ended] — звонок завершён (причина — в [CallSnapshot.endReason]).
+enum CallState { idle, calling, ringing, connected, ended }
+
+/// Причина завершения звонка (значения `reason` в кадре `call_end`).
+///
+/// `timeout` и `offline` может прислать только сервер (PROTOCOL.md §4.13.1).
+enum CallEndReason {
+  hangup('hangup'),
+  reject('reject'),
+  timeout('timeout'),
+  offline('offline'),
+  error('error');
+
+  const CallEndReason(this.wire);
+
+  /// Значение `reason` в протоколе.
+  final String wire;
+
+  /// Разбор `reason` из кадра `call_end` (неизвестное → [hangup]).
+  static CallEndReason parse(String? raw) {
+    for (final r in CallEndReason.values) {
+      if (r.wire == raw) return r;
+    }
+    return CallEndReason.hangup;
+  }
+}
+
+/// Снимок состояния звонка (для провайдера и UI).
+class CallSnapshot {
+  const CallSnapshot({
+    required this.state,
+    this.callId,
+    this.peerId,
+    this.incoming = false,
+    this.endReason,
+  });
+
+  /// Нет звонка.
+  static const CallSnapshot idle = CallSnapshot(state: CallState.idle);
+
+  final CallState state;
+
+  /// Идентификатор звонка (генерирует инициатор; сервер не меняет).
+  final String? callId;
+
+  /// Собеседник (clientId).
+  final String? peerId;
+
+  /// Входящий ли звонок (для UI входящего звонка).
+  final bool incoming;
+
+  /// Причина завершения (только в состоянии [CallState.ended]).
+  final CallEndReason? endReason;
+
+  /// Звонок идёт (идёт вызов, звенит или уже соединён).
+  bool get isActive =>
+      state == CallState.calling ||
+      state == CallState.ringing ||
+      state == CallState.connected;
+
+  @override
+  bool operator ==(Object other) =>
+      other is CallSnapshot &&
+      other.state == state &&
+      other.callId == callId &&
+      other.peerId == peerId &&
+      other.incoming == incoming &&
+      other.endReason == endReason;
+
+  @override
+  int get hashCode => Object.hash(state, callId, peerId, incoming, endReason);
+
+  @override
+  String toString() =>
+      'CallSnapshot($state, call=$callId, peer=$peerId, '
+      'incoming=$incoming, reason=$endReason)';
+}
+
+/// Конфигурация RTCPeerConnection из URL, присланных сервером в
+/// `auth_ok.ice_servers` (PROTOCOL.md §4.2).
+///
+/// Сервер отдаёт адреса TURN/STUN **без credentials** — их клиент подставляет
+/// сам: `username = clientId`, `credential = bearer-токен` (инвариант 2: TURN
+/// проверяет тот же токен, что и WebSocket). Если сервер список не прислал
+/// (старая версия) — фолбэк на `stun/turn:<host>:3478` из адреса подключения.
+Map<String, dynamic> buildIceConfiguration({
+  required List<String> urls,
+  required String clientId,
+  required String token,
+  required String fallbackHost,
+  int fallbackPort = kDefaultTurnPort,
+}) {
+  var source = urls
+      .map((u) => u.trim())
+      .where((u) => u.isNotEmpty)
+      .toList(growable: false);
+  if (source.isEmpty) {
+    source = <String>[
+      'stun:$fallbackHost:$fallbackPort',
+      'turn:$fallbackHost:$fallbackPort?transport=udp',
+    ];
+  }
+  final stun = <String>[];
+  final turn = <String>[];
+  for (final u in source) {
+    final l = u.toLowerCase();
+    if (l.startsWith('stun:') || l.startsWith('stuns:')) {
+      stun.add(u);
+    } else if (l.startsWith('turn:') || l.startsWith('turns:')) {
+      turn.add(u);
+    }
+  }
+  return <String, dynamic>{
+    'iceServers': <Map<String, dynamic>>[
+      // STUN без авторизации.
+      if (stun.isNotEmpty) <String, dynamic>{'urls': stun},
+      // TURN: один набор credentials на все URL (они с одного сервера).
+      if (turn.isNotEmpty)
+        <String, dynamic>{
+          'urls': turn,
+          'username': clientId,
+          'credential': token,
+        },
+    ],
+    // Сначала P2P, TURN — фолбэк (docs/calls/01-architecture.md, «Модель ICE»).
+    'iceTransportPolicy': 'all',
+    'sdpSemantics': 'unified-plan',
+  };
+}
+
+/// Фасад над WebRTC (RTCPeerConnection + микрофон).
+///
+/// Реализация по умолчанию — [FlutterCallRtc] поверх flutter_webrtc; в
+/// unit-тестах подменяется фейком, чтобы проверять логику звонка без плагина.
+abstract class CallRtc {
+  /// Колбэк: локальный ICE-кандидат для отправки собеседнику (trickle).
+  void Function(Map<String, dynamic> candidate)? onIceCandidate;
+
+  /// Колбэк: удалённый медиапоток (голос собеседника).
+  void Function(webrtc.MediaStream stream)? onRemoteStream;
+
+  /// Колбэк: состояние соединения: `connected`/`failed`/`closed`/...
+  void Function(String state)? onConnectionState;
+
+  /// Открывает микрофон и добавляет аудиотрек в peer connection.
+  Future<void> startLocalAudio();
+
+  /// Создаёт SDP offer (unified-plan).
+  Future<String> createOffer();
+
+  /// Создаёт SDP answer на принятый offer.
+  Future<String> createAnswer();
+
+  /// Устанавливает локальное описание ([type] — `offer` или `answer`).
+  Future<void> setLocalDescription(String sdp, String type);
+
+  /// Устанавливает удалённое описание ([type] — `offer` или `answer`).
+  Future<void> setRemoteDescription(String sdp, String type);
+
+  /// Добавляет удалённый ICE-кандидат (RTCIceCandidateInit как JSON).
+  Future<void> addIceCandidate(Map<String, dynamic> candidate);
+
+  /// Закрывает peer connection и останавливает микрофон (идемпотентно).
+  Future<void> close();
+}
+
+/// Реализация [CallRtc] поверх flutter_webrtc.
+class FlutterCallRtc implements CallRtc {
+  FlutterCallRtc(this._configuration);
+
+  /// Конфигурация RTCPeerConnection (iceServers + политика ICE) — см.
+  /// [buildIceConfiguration].
+  final Map<String, dynamic> _configuration;
+
+  webrtc.RTCPeerConnection? _pc;
+  webrtc.MediaStream? _local;
+
+  @override
+  void Function(Map<String, dynamic> candidate)? onIceCandidate;
+
+  @override
+  void Function(webrtc.MediaStream stream)? onRemoteStream;
+
+  @override
+  void Function(String state)? onConnectionState;
+
+  /// Peer connection создаётся лениво и один раз на звонок.
+  Future<webrtc.RTCPeerConnection> _ensurePc() async {
+    final existing = _pc;
+    if (existing != null) return existing;
+    final pc = await webrtc.createPeerConnection(_configuration);
+    pc.onIceCandidate = (c) {
+      // Пустой candidate — сигнал «сбор кандидатов завершён», отправлять нечего.
+      final raw = c.candidate;
+      if (raw == null || raw.isEmpty) return;
+      onIceCandidate?.call(<String, dynamic>{
+        'candidate': raw,
+        'sdpMid': c.sdpMid,
+        'sdpMLineIndex': c.sdpMLineIndex,
+      });
+    };
+    pc.onTrack = (event) {
+      final streams = event.streams;
+      if (streams.isEmpty) return;
+      onRemoteStream?.call(streams.first);
+    };
+    pc.onConnectionState = (st) => onConnectionState?.call(_pcStateName(st));
+    // libwebrtc (в частности Linux) не всегда поднимает onConnectionState —
+    // дублируем ключевые состояния ICE-соединения.
+    pc.onIceConnectionState = (st) {
+      if (st == webrtc.RTCIceConnectionState.RTCIceConnectionStateConnected ||
+          st == webrtc.RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        onConnectionState?.call('connected');
+      } else if (st ==
+          webrtc.RTCIceConnectionState.RTCIceConnectionStateFailed) {
+        onConnectionState?.call('failed');
+      }
+    };
+    _pc = pc;
+    return pc;
+  }
+
+  @override
+  Future<void> startLocalAudio() async {
+    final pc = await _ensurePc();
+    // Только голос: видео не запрашиваем (модель продукта — только звонки).
+    final stream = await webrtc.navigator.mediaDevices.getUserMedia(
+      <String, dynamic>{'audio': true, 'video': false},
+    );
+    _local = stream;
+    for (final track in stream.getAudioTracks()) {
+      await pc.addTrack(track, stream);
+    }
+  }
+
+  @override
+  Future<String> createOffer() async {
+    final pc = await _ensurePc();
+    final desc = await pc.createOffer(<String, dynamic>{});
+    return desc.sdp ?? '';
+  }
+
+  @override
+  Future<String> createAnswer() async {
+    final pc = await _ensurePc();
+    final desc = await pc.createAnswer(<String, dynamic>{});
+    return desc.sdp ?? '';
+  }
+
+  @override
+  Future<void> setLocalDescription(String sdp, String type) async {
+    final pc = await _ensurePc();
+    await pc.setLocalDescription(webrtc.RTCSessionDescription(sdp, type));
+  }
+
+  @override
+  Future<void> setRemoteDescription(String sdp, String type) async {
+    final pc = await _ensurePc();
+    await pc.setRemoteDescription(webrtc.RTCSessionDescription(sdp, type));
+  }
+
+  @override
+  Future<void> addIceCandidate(Map<String, dynamic> candidate) async {
+    final pc = await _ensurePc();
+    await pc.addCandidate(
+      webrtc.RTCIceCandidate(
+        candidate['candidate'] as String?,
+        candidate['sdpMid'] as String?,
+        (candidate['sdpMLineIndex'] as num?)?.toInt(),
+      ),
+    );
+  }
+
+  @override
+  Future<void> close() async {
+    final pc = _pc;
+    _pc = null;
+    final local = _local;
+    _local = null;
+    if (pc != null) {
+      try {
+        await pc.close();
+      } catch (_) {}
+      try {
+        await pc.dispose();
+      } catch (_) {}
+    }
+    if (local != null) {
+      // Останавливает микрофон (иначе индикатор записи остаётся в системе).
+      try {
+        await local.dispose();
+      } catch (_) {}
+    }
+  }
+
+  /// Состояние peer connection в терминах [CallRtc.onConnectionState].
+  static String _pcStateName(webrtc.RTCPeerConnectionState st) {
+    switch (st) {
+      case webrtc.RTCPeerConnectionState.RTCPeerConnectionStateConnected:
+        return 'connected';
+      case webrtc.RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+        return 'failed';
+      case webrtc.RTCPeerConnectionState.RTCPeerConnectionStateClosed:
+        return 'closed';
+      case webrtc.RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
+        return 'disconnected';
+      case webrtc.RTCPeerConnectionState.RTCPeerConnectionStateConnecting:
+        return 'connecting';
+      case webrtc.RTCPeerConnectionState.RTCPeerConnectionStateNew:
+        return 'new';
+    }
+  }
+}
+
+/// Отправка signaling-кадра на сервер (обычно `WsClient.send`).
+/// `false` — соединения нет, кадр не ушёл.
+typedef CallSignaler = bool Function(Map<String, dynamic> frame);
+
+/// Фабрика WebRTC-соединения: в тестах подменяется фейком [CallRtc].
+typedef CallRtcFactory = CallRtc Function(Map<String, dynamic> configuration);
+
+/// Голосовой звонок 1-на-1: WebRTC + signaling (PROTOCOL.md §4.13).
+///
+/// Сервис не знает про WebSocket: исходящие кадры уходят через [send],
+/// входящие передаются в [handleIncomingOffer], [handleAnswer], [handleIce],
+/// [handleEnd], [handleReject]. Состояния: idle → calling → ringing →
+/// connected → ended.
+class CallService {
+  CallService({
+    required CallSignaler send,
+    required CallRtcFactory createRtc,
+    required Map<String, dynamic> Function() iceConfiguration,
+    this.timeout = kCallTimeout,
+    this.connectTimeout = kCallConnectTimeout,
+  }) : _send = send,
+       _createRtc = createRtc,
+       _iceConfiguration = iceConfiguration;
+
+  /// Таймаут ожидания ответа (calling/ringing) — 30 с, как на сервере.
+  final Duration timeout;
+
+  /// Таймаут ICE-соединения после answer (страховка от «зависшего» звонка).
+  final Duration connectTimeout;
+
+  final CallSignaler _send;
+  final CallRtcFactory _createRtc;
+  final Map<String, dynamic> Function() _iceConfiguration;
+
+  /// Колбэк для провайдера/UI: вызывается на каждое изменение состояния.
+  void Function(CallSnapshot snapshot)? onChanged;
+
+  CallState _state = CallState.idle;
+  String? _callId;
+  String? _peerId;
+  bool _incoming = false;
+  CallEndReason? _endReason;
+
+  /// SDP входящего offer — до принятия соединение и микрофон не поднимаем.
+  String? _pendingOfferSdp;
+
+  CallRtc? _rtc;
+  webrtc.MediaStream? _remoteStream;
+  Timer? _timeoutTimer;
+  Timer? _connectTimer;
+
+  /// Удалённое описание установлено — можно применять ICE-кандидаты.
+  bool _remoteDescriptionSet = false;
+
+  /// Разрешено отправлять локальные кандидаты (после ушедшего offer/answer).
+  bool _canSendIce = false;
+
+  /// Локальные кандидаты, собранные до отправки offer/answer.
+  final List<Map<String, dynamic>> _outCandidates = [];
+
+  /// Входящие кандидаты, пришедшие раньше SDP (trickle).
+  final List<Map<String, dynamic>> _remoteCandidates = [];
+
+  final Random _random = Random();
+
+  /// Удалённый медиапоток (голос собеседника); null, пока трек не пришёл.
+  /// Пригодится UI (Модуль 4): громкость/приглушение воспроизведения.
+  webrtc.MediaStream? get remoteStream => _remoteStream;
+
+  CallState get state => _state;
+  String? get callId => _callId;
+  String? get peerId => _peerId;
+  CallEndReason? get endReason => _endReason;
+  bool get isIncoming => _incoming;
+
+  /// Текущий снимок состояния (для UI/провайдера).
+  CallSnapshot get snapshot => CallSnapshot(
+    state: _state,
+    callId: _callId,
+    peerId: _peerId,
+    incoming: _incoming,
+    endReason: _endReason,
+  );
+
+  /// Звонок идёт: вызов, входящий ringing или уже соединён.
+  bool get _isBusy =>
+      _state == CallState.calling ||
+      _state == CallState.ringing ||
+      _state == CallState.connected;
+
+  /// Начать исходящий звонок: микрофон → offer → `call_offer` (calling).
+  Future<void> startCall(String to) async {
+    // Второй звонок во время активного игнорируем (только 1:1, без удержания).
+    if (_isBusy) return;
+    _reset();
+    _callId = _newCallId();
+    _peerId = to;
+    _incoming = false;
+    _set(CallState.calling);
+    _armTimeout();
+    try {
+      final rtc = _openRtc();
+      await rtc.startLocalAudio();
+      final sdp = await rtc.createOffer();
+      await rtc.setLocalDescription(sdp, 'offer');
+      _send(<String, dynamic>{
+        'type': 'call_offer',
+        'call_id': _callId,
+        'to': to,
+        'sdp': sdp,
+      });
+      _flushOutCandidates();
+    } catch (_) {
+      await _finish(CallEndReason.error, notifyPeer: true);
+    }
+  }
+
+  /// Входящий `call_offer` (сервер добавил `from`): запоминаем SDP и
+  /// переходим в ringing. Соединение и микрофон — только после [handleOffer].
+  void handleIncomingOffer(Map<String, dynamic> frame) {
+    final callId = frame['call_id'] as String?;
+    final from = frame['from'] as String?;
+    final sdp = frame['sdp'] as String?;
+    if (callId == null || callId.isEmpty) return;
+    if (from == null || from.isEmpty) return;
+    if (sdp == null || sdp.isEmpty) return;
+    if (_isBusy) return;
+    _reset();
+    _callId = callId;
+    _peerId = from;
+    _incoming = true;
+    _pendingOfferSdp = sdp;
+    _set(CallState.ringing);
+    _armTimeout();
+  }
+
+  /// Принять входящий звонок: setRemoteDescription → answer → `call_answer`.
+  ///
+  /// [sdp] — SDP из `call_offer`; без аргумента берётся сохранённый в
+  /// [handleIncomingOffer].
+  Future<void> handleOffer([String? sdp]) async {
+    final offerSdp = sdp ?? _pendingOfferSdp;
+    final callId = _callId;
+    if (_state != CallState.ringing || offerSdp == null || callId == null) {
+      return;
+    }
+    _cancelTimeout();
+    try {
+      final rtc = _openRtc();
+      await rtc.startLocalAudio();
+      await rtc.setRemoteDescription(offerSdp, 'offer');
+      _remoteDescriptionSet = true;
+      await _flushRemoteCandidates();
+      final answer = await rtc.createAnswer();
+      await rtc.setLocalDescription(answer, 'answer');
+      _send(<String, dynamic>{
+        'type': 'call_answer',
+        'call_id': callId,
+        'sdp': answer,
+      });
+      _flushOutCandidates();
+      _armConnectTimeout();
+    } catch (_) {
+      await _finish(CallEndReason.error, notifyPeer: true);
+    }
+  }
+
+  /// Псевдоним [handleOffer] для UI («Принять»).
+  Future<void> acceptCall() => handleOffer();
+
+  /// Входящий `call_answer` (звонящий): setRemoteDescription(answer).
+  Future<void> handleAnswer(Map<String, dynamic> frame) async {
+    final frameCallId = frame['call_id'] as String?;
+    final sdp = frame['sdp'] as String?;
+    if (frameCallId == null || frameCallId != _callId) return;
+    if (sdp == null || sdp.isEmpty) return;
+    // Ответ ждёт только инициатор в состоянии calling.
+    if (_incoming || _state != CallState.calling) return;
+    final rtc = _rtc;
+    if (rtc == null) return;
+    _cancelTimeout();
+    _armConnectTimeout();
+    try {
+      await rtc.setRemoteDescription(sdp, 'answer');
+      _remoteDescriptionSet = true;
+      await _flushRemoteCandidates();
+    } catch (_) {
+      await _finish(CallEndReason.error, notifyPeer: true);
+    }
+  }
+
+  /// Входящий `call_ice` (trickle-кандидат от собеседника).
+  Future<void> handleIce(Map<String, dynamic> frame) async {
+    final frameCallId = frame['call_id'] as String?;
+    if (frameCallId == null || frameCallId != _callId) return;
+    if (!_isBusy) return;
+    final raw = frame['candidate'];
+    if (raw is! Map) return;
+    final candidate = Map<String, dynamic>.from(raw);
+    if (!_remoteDescriptionSet) {
+      // Кандидат пришёл раньше SDP — применим сразу после описания.
+      _remoteCandidates.add(candidate);
+      return;
+    }
+    await _applyRemoteCandidate(candidate);
+  }
+
+  /// Завершить звонок (кнопка «Завершить»/«Отмена»): `call_end` + close.
+  ///
+  /// [reason] — `hangup` (по умолчанию) или `error`; остальные значения
+  /// протокол от клиента не принимает (PROTOCOL.md §4.13.1).
+  Future<void> endCall({String reason = 'hangup'}) async {
+    if (!_isBusy) return;
+    final wire = reason == 'error' ? CallEndReason.error : CallEndReason.hangup;
+    await _finish(wire, notifyPeer: true);
+  }
+
+  /// Отклонить входящий звонок (`call_reject`): соединение не поднималось.
+  Future<void> rejectCall() async {
+    final callId = _callId;
+    if (_state != CallState.ringing || callId == null) return;
+    _cancelTimers();
+    _send(<String, dynamic>{'type': 'call_reject', 'call_id': callId});
+    await _closeRtc();
+    _set(CallState.ended, reason: CallEndReason.reject);
+  }
+
+  /// Входящий `call_end` от собеседника или сервера (`hangup`/`error`/
+  /// `timeout`/`offline`). Ответный `call_end` не отправляем.
+  Future<void> handleEnd(Map<String, dynamic> frame) async {
+    final frameCallId = frame['call_id'] as String?;
+    if (frameCallId == null || frameCallId != _callId) return;
+    if (!_isBusy) return;
+    final reason = CallEndReason.parse(frame['reason'] as String?);
+    await _finish(reason, notifyPeer: false);
+  }
+
+  /// Входящий `call_reject` (вызываемый отклонил звонок).
+  Future<void> handleReject(Map<String, dynamic> frame) async {
+    final frameCallId = frame['call_id'] as String?;
+    if (frameCallId == null || frameCallId != _callId) return;
+    if (!_isBusy) return;
+    await _finish(CallEndReason.reject, notifyPeer: false);
+  }
+
+  /// Обрыв WebSocket: звонок рвём локально (сервер сам пришлёт собеседнику
+  /// `call_end error`, PROTOCOL.md §4.13.3 п.6).
+  Future<void> handleDisconnected() async {
+    if (!_isBusy) return;
+    await _finish(CallEndReason.error, notifyPeer: false);
+  }
+
+  /// Освобождение ресурсов (выход из приложения / dispose провайдера).
+  Future<void> dispose() async {
+    _cancelTimers();
+    await _closeRtc();
+    _remoteStream = null;
+    _state = CallState.idle;
+    _callId = null;
+    _peerId = null;
+    _incoming = false;
+    _endReason = null;
+    _pendingOfferSdp = null;
+    onChanged = null;
+  }
+
+  void _emit() => onChanged?.call(snapshot);
+
+  void _set(CallState next, {CallEndReason? reason}) {
+    _state = next;
+    _endReason = reason;
+    _emit();
+  }
+
+  /// Сброс полей сессии перед новым звонком (без уведомления слушателей).
+  void _reset() {
+    _cancelTimers();
+    _callId = null;
+    _peerId = null;
+    _incoming = false;
+    _endReason = null;
+    _pendingOfferSdp = null;
+    _remoteDescriptionSet = false;
+    _canSendIce = false;
+    _outCandidates.clear();
+    _remoteCandidates.clear();
+    _rtc = null;
+    _state = CallState.idle;
+  }
+
+  /// Создаёт соединение и подписывается на его события.
+  CallRtc _openRtc() {
+    final rtc = _createRtc(_iceConfiguration());
+    rtc.onIceCandidate = _onLocalCandidate;
+    rtc.onConnectionState = _onConnectionState;
+    rtc.onRemoteStream = _onRemoteStream;
+    _rtc = rtc;
+    return rtc;
+  }
+
+  void _onLocalCandidate(Map<String, dynamic> candidate) {
+    // Кандидаты копим, пока не ушёл offer/answer: сервер пересылает `call_ice`
+    // только участникам уже созданного звонка (PROTOCOL.md §4.13.3 п.3).
+    if (!_canSendIce) {
+      _outCandidates.add(candidate);
+      return;
+    }
+    _sendIce(candidate);
+  }
+
+  void _sendIce(Map<String, dynamic> candidate) {
+    final callId = _callId;
+    if (callId == null) return;
+    _send(<String, dynamic>{
+      'type': 'call_ice',
+      'call_id': callId,
+      'candidate': candidate,
+    });
+  }
+
+  void _flushOutCandidates() {
+    _canSendIce = true;
+    if (_outCandidates.isEmpty) return;
+    final pending = List<Map<String, dynamic>>.from(_outCandidates);
+    _outCandidates.clear();
+    for (final c in pending) {
+      _sendIce(c);
+    }
+  }
+
+  Future<void> _flushRemoteCandidates() async {
+    if (_remoteCandidates.isEmpty) return;
+    final pending = List<Map<String, dynamic>>.from(_remoteCandidates);
+    _remoteCandidates.clear();
+    for (final c in pending) {
+      await _applyRemoteCandidate(c);
+    }
+  }
+
+  Future<void> _applyRemoteCandidate(Map<String, dynamic> candidate) async {
+    final rtc = _rtc;
+    if (rtc == null) return;
+    try {
+      await rtc.addIceCandidate(candidate);
+    } catch (_) {
+      // Бит/устаревший кандидат не должен ронять звонок.
+    }
+  }
+
+  void _onConnectionState(String connState) {
+    if (!_isBusy) return;
+    if (connState == 'connected') {
+      if (_state == CallState.connected) return;
+      _cancelTimers();
+      _set(CallState.connected);
+      return;
+    }
+    // failed/closed — соединения больше нет, звонок завершаем.
+    if (connState == 'failed' || connState == 'closed') {
+      unawaited(_finish(CallEndReason.error, notifyPeer: true));
+    }
+  }
+
+  void _onRemoteStream(webrtc.MediaStream stream) {
+    // Воспроизведение удалённого голоса выполняет платформа (flutter_webrtc
+    // подхватывает аудиотрек при onTrack); поток держим, пока живёт звонок.
+    _remoteStream = stream;
+  }
+
+  /// Таймер 30 с: ответа нет — завершаем локально.
+  void _armTimeout() {
+    _cancelTimeout();
+    _timeoutTimer = Timer(timeout, () {
+      // `timeout` от клиента протокол не принимает, поэтому собеседнику
+      // уходит `call_end error` (сервер к этому моменту сам рассылает
+      // `call_end timeout`, PROTOCOL.md §4.13.3 п.2).
+      unawaited(_finish(CallEndReason.timeout, notifyPeer: true));
+    });
+  }
+
+  /// Таймер установления ICE-соединения после answer.
+  void _armConnectTimeout() {
+    _connectTimer?.cancel();
+    _connectTimer = Timer(connectTimeout, () {
+      if (_state == CallState.connected) return;
+      unawaited(_finish(CallEndReason.error, notifyPeer: true));
+    });
+  }
+
+  void _cancelTimeout() {
+    _timeoutTimer?.cancel();
+    _timeoutTimer = null;
+  }
+
+  void _cancelTimers() {
+    _cancelTimeout();
+    _connectTimer?.cancel();
+    _connectTimer = null;
+  }
+
+  /// Завершение звонка: (опционально) `call_end`, close, состояние ended.
+  Future<void> _finish(CallEndReason reason, {required bool notifyPeer}) async {
+    final callId = _callId;
+    _cancelTimers();
+    if (notifyPeer && callId != null) {
+      // `timeout`/`offline` клиент подделать не может — шлём `error`.
+      final wire = reason == CallEndReason.hangup ? 'hangup' : 'error';
+      _send(<String, dynamic>{
+        'type': 'call_end',
+        'call_id': callId,
+        'reason': wire,
+      });
+    }
+    await _closeRtc();
+    _remoteStream = null;
+    _pendingOfferSdp = null;
+    _set(CallState.ended, reason: reason);
+  }
+
+  Future<void> _closeRtc() async {
+    final rtc = _rtc;
+    _rtc = null;
+    _canSendIce = false;
+    _remoteDescriptionSet = false;
+    _outCandidates.clear();
+    _remoteCandidates.clear();
+    if (rtc == null) return;
+    try {
+      await rtc.close();
+    } catch (_) {}
+  }
+
+  /// Идентификатор звонка: генерирует инициатор (PROTOCOL.md §4.13.1).
+  String _newCallId() {
+    final rnd = _random.nextInt(0x7fffffff).toRadixString(16);
+    return 'c-${DateTime.now().millisecondsSinceEpoch}-$rnd';
+  }
+}
