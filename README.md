@@ -1,6 +1,6 @@
 # Клиент «Тихого мессенджера» (Flutter)
 
-Клиент мессенджера для 1:1-чатов и групп. Работает с сервером из `../server`
+Клиент мессенджера для 1:1-чатов, групп и голосовых звонков 1:1. Работает с сервером из `../server`
 (см. `PROTOCOL.md`, `ARCHITECTURE.md` там). Переписка шифруется E2E
 (libsignal: PQXDH/X3DH + Double Ratchet для 1:1, Sender Keys для групп;
 медиа — AES-256-GCM). История — в локальной БД SQLite + SQLCipher (Drift),
@@ -8,8 +8,8 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
 
 ## Релизы
 
-Последний релиз: [v1.3.0](https://github.com/roman-laptev/tiho-client/releases/latest)
-— `tiho-client-1.3.0-linux-x64.tar.gz`, `tiho-client-1.3.0-android.apk`,
+Последний релиз: [v1.4.0](https://github.com/roman-laptev/tiho-client/releases/latest)
+— `tiho-client-1.4.0-linux-x64.tar.gz`, `tiho-client-1.4.0-android.apk`,
 `install.sh`, SHA256-суммы.
 
 Установка Linux-версии (x86_64):
@@ -19,7 +19,7 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
     sudo ./install.sh
 
 Android: скачайте APK из релиза и установите
-(`adb install -r tiho-client-1.3.0-android.apk`). Подробно —
+(`adb install -r tiho-client-1.4.0-android.apk`). Подробно —
 [INSTALL.md](INSTALL.md).
 
 ## Поддерживаемые платформы
@@ -158,11 +158,12 @@ Xcode (нужен пароль) или задайте `DEVELOPER_DIR` на вр�
 
     flutter test integration_test/macos_keychain_smoke_test.dart -d macos
 
-Сейчас — 29 файлов / 269 тестов: libsignal (PQXDH, Double Ratchet, Sender Keys,
+Сейчас — 33 файла / 340 тестов: libsignal (PQXDH, Double Ratchet, Sender Keys,
 TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES-256-GCM),
-уведомления, оптимизация батареи и OEM-автозапуск (Android), жёсткий сброс
-ключей по `key_request`, метрики/цвета аватарок, версия клиента и smoke-тест
-логина.
+звонки (WebRTC-клиент, ICE/TURN из `auth_ok`, уведомления о входящем, FGS
+активного звонка на Android, статистика звука `[call][stats]`), уведомления,
+оптимизация батареи и OEM-автозапуск (Android), жёсткий сброс ключей по
+`key_request`, метрики/цвета аватарок, версия клиента и smoke-тест логина.
 
 ## Структура
 
@@ -188,6 +189,7 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
     │   ├── untrusted_provider.dart — TOFU-диалог подтверждения ключа
     │   ├── security_notice_provider.dart — баннер «ключ безопасности изменился»
     │   ├── notifications_provider.dart — in-app уведомления
+    │   ├── call_provider.dart     — звонки: состояние, сигналинг, звук
 │   ├── battery_optimization_provider.dart — статус оптимизации батареи и разовый промпт
     │   ├── unread_provider.dart   — непрочитанные
     │   ├── history_provider.dart  — срок хранения истории
@@ -208,6 +210,7 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
     │   ├── group_avatar.dart      — аватарка группы
     │   ├── avatar_cropper.dart    — кроп аватарки
     │   ├── in_app_banner.dart     — баннеры уведомлений/безопасности
+    │   ├── call_overlay.dart      — экран звонка поверх приложения
     │   └── link_preview_card.dart — карточка превью и промпт «Включить превью»
     └── services/
         ├── signal_service.dart    — E2E: libsignal, bundle, шифрование/расшифровка
@@ -218,6 +221,7 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
         ├── video_thumb.dart       — кадр-превью для видео (video_thumbnail / ffmpeg)
         ├── link_preview.dart      — загрузка og-метаданных и картинки превью
         ├── link_preview_store.dart — белый список доменов и бессрочный кэш превью
+        ├── call_service.dart      — WebRTC-звонок: CallService, ICE, статистика звука
         └── battery_optimization.dart — MethodChannel `tiho/battery` (оптимизация батареи, автозапуск)
 
 ## Что реализовано
@@ -256,8 +260,14 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
 - Presence: онлайн-статусы участников (`presence_query`).
 - Уведомления: in-app баннер о новом сообщении в другом чате и системные уведомления, когда приложение не на переднем плане: Android — foreground service (FGS), Linux — `flutter_local_notifications`, macOS — Notification Center; общая настройка «Уведомления в фоне» на всех платформах; клик по уведомлению открывает чат.
 - Android: запрос отключения оптимизации батареи (системный диалог, один раз при входе) и быстрый переход к OEM-настройкам автозапуска (Xiaomi/HyperOS, Huawei/Honor, Oppo/Realme, Vivo, Samsung, Asus; фоллбек — страница приложения); раздел «Работа в фоне» в настройках.
+- Звонки 1:1 (голос, WebRTC): кнопка «Позвонить» в чате, экран звонка поверх
+  приложения (входящий/исходящий, таймер длительности, «Принять»/«Отклонить»/
+  «Отменить»/«Завершить»), сигналинг `call_*` через сервер, ICE-серверы
+  (STUN/TURN) из `auth_ok`, входящий звонок в фоне — системное уведомление с
+  кнопками «Принять»/«Отклонить» (Linux и Android), активный звонок — FGS на
+  Android; в debug-сборке — лог статистики звука `[call][stats]` раз в 2 с.
 - Настройки: тёмная тема, размер шрифта (мелкий/средний/крупный); под строкой
-  «Настройки» в списке чатов — версия клиента (`ver. 1.3.0 (5) release`).
+  «Настройки» в списке чатов — версия клиента (`ver. 1.4.0 (6) release`).
 - Превью ссылок: карточка под сообщением (og:image, заголовок, описание, домен),
   тап по карточке открывает ссылку в браузере.
 - Превью видео: кадр-превью в списке чатов, в reply и в баббле (Linux/macOS — через `ffmpeg`, на macOS без него — Quick Look).

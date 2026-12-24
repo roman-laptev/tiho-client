@@ -13,7 +13,7 @@
 #     инструкцию по установке на Android.
 #
 # Бандл берётся из каталога рядом со скриптом, либо скачивается из релиза:
-#   https://github.com/roman-laptev/tiho-client/releases/download/v1.3.0/tiho-client-1.3.0-linux-x64.tar.gz
+#   https://github.com/roman-laptev/tiho-client/releases/download/v1.4.0/tiho-client-1.4.0-linux-x64.tar.gz
 #
 # Флаги:
 #   --user       ставить в домашний каталог (без root)
@@ -24,7 +24,7 @@
 
 set -euo pipefail
 
-VERSION="1.3.0"
+VERSION="1.4.0"
 REPO="roman-laptev/tiho-client"
 ASSET_TGZ="tiho-client-${VERSION}-linux-x64.tar.gz"
 ASSET_APK="tiho-client-${VERSION}-android.apk"
