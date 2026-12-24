@@ -61,6 +61,9 @@ class CallNotifier extends Notifier<CallSnapshot> {
       _connSub?.cancel();
       unawaited(_service?.dispose());
       _service = null;
+      // Провайдер умирает (выход из аккаунта и т.п.) — активного звонка быть
+      // не может, foreground service звонка тоже не нужен.
+      unawaited(SystemNotifications.stopCallForeground());
     });
     return CallSnapshot.idle;
   }
@@ -79,11 +82,14 @@ class CallNotifier extends Notifier<CallSnapshot> {
     return svc;
   }
 
-  /// Новый снимок звонка: обновляем состояние UI и показываем/убираем
-  /// системное уведомление о входящем звонке (Модуль 4).
+  /// Новый снимок звонка: обновляем состояние UI, показываем/убираем
+  /// системное уведомление о входящем звонке (Модуль 4) и держим foreground
+  /// service активного звонка (Модуль 5, Android).
   void _onSnapshot(CallSnapshot snap) {
     final prev = state;
     state = snap;
+    // Активный звонок: FGS типа microphone, пока идёт разговор.
+    _syncCallForeground(prev, snap);
     if (snap.state == CallState.ringing && snap.incoming) {
       // Уведомление — только когда приложение не на переднем плане
       // (в приложении экран звонка и так виден поверх всех экранов).
@@ -109,6 +115,37 @@ class CallNotifier extends Notifier<CallSnapshot> {
     final profiles = ref.read(profilesProvider).value;
     final name = profiles == null ? peerId : displayNameOf(profiles, peerId);
     await SystemNotifications.showCall(callId: callId, peerName: name);
+  }
+
+  /// Android: foreground service «Активный звонок» (тип `microphone`) живёт
+  /// ровно столько, сколько длится соединение (`connected`). Поднимаем при
+  /// входе в connected, опускаем при любом уходе из него (завершение, отбой,
+  /// отказ, обрыв связи). На других платформах — no-op.
+  void _syncCallForeground(CallSnapshot prev, CallSnapshot snap) {
+    if (!SystemNotifications.isAndroid) return;
+    final connected = snap.state == CallState.connected;
+    final wasConnected = prev.state == CallState.connected;
+    if (connected && (!wasConnected || prev.callId != snap.callId)) {
+      unawaited(_startCallForeground(snap));
+    } else if (!connected && wasConnected) {
+      unawaited(SystemNotifications.stopCallForeground());
+    }
+  }
+
+  /// Поднимает FGS активного звонка с именем собеседника в уведомлении
+  /// («Активный звонок · X»).
+  Future<void> _startCallForeground(CallSnapshot snap) async {
+    final callId = snap.callId;
+    if (callId == null) return;
+    final peerId = snap.peerId;
+    final profiles = ref.read(profilesProvider).value;
+    final name = peerId == null || profiles == null
+        ? ''
+        : displayNameOf(profiles, peerId);
+    await SystemNotifications.startCallForeground(
+      callId: callId,
+      peerName: name,
+    );
   }
 
   /// Приложение в фоне / окно не в фокусе? Критерии те же, что для
@@ -163,6 +200,11 @@ class CallNotifier extends Notifier<CallSnapshot> {
     if (svc == null) return;
     await svc.setSpeakerphoneOn(enabled);
   }
+
+  /// Подать снимок в обработчик так, как это делает [CallService] — только
+  /// для тестов (без WebSocket и WebRTC).
+  @visibleForTesting
+  void debugEmitSnapshot(CallSnapshot snap) => _onSnapshot(snap);
 
   /// Входящие signaling-кадры звонка; прочие типы игнорируем.
   void _onFrame(Map<String, dynamic> frame) {

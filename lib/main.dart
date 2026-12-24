@@ -174,6 +174,12 @@ SystemUiOverlayStyle _systemUiOverlayStyle(Brightness brightness) {
 /// только придёт `AuthAuthenticated` (см. `_Root.build`).
 String? _pendingChatId;
 
+/// Действие кнопки уведомления о звонке, пришедшее до построения UI (холодный
+/// старт по «Принять» уведомления о входящем): обрабатываем, когда появится
+/// контекст и вход будет восстановлен (см. `_Root.build`).
+String? _pendingCallAction;
+String? _pendingCallCallId;
+
 void _openChatFromNotification(String chatId) {
   final window = WindowManager.instance.getCurrent();
   if (window != null) {
@@ -217,13 +223,30 @@ void _openCallFromNotification(String callId) {
   _BannerOverlay.instance.show(null);
 }
 
-/// Кнопки «Принять»/«Отклонить» уведомления о звонке (Android/Linux).
+/// Кнопки уведомлений о звонке (Android/Linux): «Принять», «Отклонить» и
+/// «Завершить» (у активного звонка — постоянное уведомление FGS, Модуль 5).
 ///
-/// [action] — `accept` или `reject`; [callId] сверяем с текущим звонком:
-/// уведомление могло остаться от прошлого звонка или он уже завершился.
+/// [action] — `accept`, `reject` или `hangup`; [callId] сверяем с текущим
+/// звонком: уведомление могло остаться от прошлого звонка или он уже
+/// завершился.
 void _handleCallNotificationAction(String action, String callId) {
   final context = navigatorKey.currentContext;
-  if (context == null) return;
+  if (context == null) {
+    // UI ещё не построен (холодный старт по кнопке «Принять» уведомления о
+    // входящем) — запомним действие и применим после восстановления входа.
+    _pendingCallAction = action;
+    _pendingCallCallId = callId;
+    return;
+  }
+  _applyCallNotificationAction(context, action, callId);
+}
+
+/// Применяет действие кнопки уведомления о звонке к текущему звонку.
+void _applyCallNotificationAction(
+  BuildContext context,
+  String action,
+  String callId,
+) {
   final container = ProviderScope.containerOf(context, listen: false);
   if (container.read(callProvider).callId != callId) return;
   final notifier = container.read(callProvider.notifier);
@@ -231,6 +254,8 @@ void _handleCallNotificationAction(String action, String callId) {
     unawaited(notifier.acceptCall());
   } else if (action == 'reject') {
     unawaited(notifier.rejectCall());
+  } else if (action == 'hangup') {
+    unawaited(notifier.endCall(reason: 'hangup'));
   }
 }
 
@@ -351,6 +376,27 @@ class _RootState extends ConsumerState<_Root> {
       _pendingChatId = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _openChatFromNotification(pendingChatId);
+      });
+    }
+
+    // Холодный старт по кнопке уведомления о звонке («Принять»): событие
+    // пришло до построения UI — применяем, когда вход восстановлен.
+    final pendingCallAction = _pendingCallAction;
+    final pendingCallCallId = _pendingCallCallId;
+    if (auth.value is AuthAuthenticated &&
+        pendingCallAction != null &&
+        pendingCallCallId != null) {
+      _pendingCallAction = null;
+      _pendingCallCallId = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final context = navigatorKey.currentContext;
+        if (context != null) {
+          _applyCallNotificationAction(
+            context,
+            pendingCallAction,
+            pendingCallCallId,
+          );
+        }
       });
     }
 

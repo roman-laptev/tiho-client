@@ -14,12 +14,15 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-// MainActivity + три MethodChannel:
+// MainActivity + четыре MethodChannel:
 // - tiho/notifications: requestPermission, show, getInitialChatId,
 //   notificationTap (тап по уведомлению при уже запущенном приложении),
-//   showCall/cancelCall (уведомление о входящем звонке) и callAction
-//   (кнопки «Принять»/«Отклонить» из CallActionReceiver);
+//   showCall/cancelCall (уведомление о входящем звонке), callAction
+//   (кнопки «Отклонить»/«Завершить» из CallActionReceiver и «Принять» из
+//   intent'а запуска) и getInitialCallAction (холодный старт по «Принять»);
 // - tiho/background: start/stop foreground service (держит сокет в фоне);
+// - tiho/call: startCallForeground/stopCallForeground — foreground service
+//   активного звонка (тип microphone, Модуль 5);
 // - tiho/battery: статус оптимизации батареи, системный диалог её отключения
 //   и OEM-страница «Автозапуск» (без этого HyperOS/MIUI морозят FGS в фоне).
 class MainActivity : FlutterActivity() {
@@ -27,6 +30,11 @@ class MainActivity : FlutterActivity() {
 
     // chatId из intent запуска (тап по уведомлению на холодном старте).
     private var initialChatId: String? = null
+
+    // Действие кнопки «Принять» из intent запуска (холодный старт по
+    // уведомлению о входящем звонке): отдаётся один раз через
+    // getInitialCallAction.
+    private var initialCallAction: Map<String, String>? = null
 
     // Ожидающий ответ на requestPermission: системный диалог асинхронный.
     private var permissionResult: MethodChannel.Result? = null
@@ -36,6 +44,8 @@ class MainActivity : FlutterActivity() {
         // Холодный старт по тапу на уведомление: MainActivity запущена с
         // extra chatId. Отдадим его Dart-стороне через getInitialChatId.
         initialChatId = intent?.getStringExtra(TihoNotifications.EXTRA_CHAT_ID)
+        // Холодный старт по кнопке «Принять» уведомления о звонке.
+        initialCallAction = readCallAction(intent)
         TihoNotifications.ensureChannels(this)
     }
 
@@ -80,6 +90,13 @@ class MainActivity : FlutterActivity() {
                         val id = initialChatId
                         initialChatId = null
                         result.success(id)
+                    }
+                    "getInitialCallAction" -> {
+                        // Кнопка «Принять» на холодном старте: action + callId.
+                        // Отдаём один раз (аналогично getInitialChatId).
+                        val action = initialCallAction
+                        initialCallAction = null
+                        result.success(action)
                     }
                     "showCall" -> {
                         // Входящий звонок (Модуль 4): уведомление с кнопками.
@@ -133,6 +150,31 @@ class MainActivity : FlutterActivity() {
                 }
                 "stop" -> {
                     stopBackgroundService()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // Активный звонок (Модуль 5): foreground service типа microphone
+        // с постоянным уведомлением «Активный звонок · {имя}».
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "tiho/call",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startCallForeground" -> {
+                    val callId = call.argument<String>("callId") ?: ""
+                    val peerName = call.argument<String>("peerName") ?: ""
+                    if (callId.isEmpty()) {
+                        result.error("bad_args", "callId is required", null)
+                    } else {
+                        TihoCallService.start(this, callId, peerName)
+                        result.success(null)
+                    }
+                }
+                "stopCallForeground" -> {
+                    TihoCallService.stop(this)
                     result.success(null)
                 }
                 else -> result.notImplemented()
@@ -266,13 +308,28 @@ class MainActivity : FlutterActivity() {
     }
 
     // Тап по уведомлению, когда приложение уже запущено: activity поднимается
-    // с extra chatId, launchMode=singleTop → приходит onNewIntent.
+    // с extra chatId, launchMode=singleTop → приходит onNewIntent. Сюда же
+    // приходит кнопка «Принять» уведомления о звонке (extra callAction).
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val callAction = readCallAction(intent)
+        if (callAction != null) {
+            notificationsChannel?.invokeMethod("callAction", callAction)
+            return
+        }
         val chatId = intent.getStringExtra(TihoNotifications.EXTRA_CHAT_ID) ?: return
         if (chatId.isEmpty()) return
         notificationsChannel?.invokeMethod("notificationTap", mapOf("chatId" to chatId))
+    }
+
+    // Действие кнопки «Принять» уведомления о звонке из intent'а: extra
+    // `callId` + `callAction`. null — intent не про звонок (тап по чату и т.п.).
+    private fun readCallAction(intent: Intent?): Map<String, String>? {
+        val callId = intent?.getStringExtra(TihoNotifications.EXTRA_CALL_ID) ?: return null
+        val action = intent.getStringExtra(TihoNotifications.EXTRA_CALL_ACTION) ?: return null
+        if (callId.isEmpty() || action.isEmpty()) return null
+        return mapOf("action" to action, "callId" to callId)
     }
 
     // Android 13+ требует явного разрешения POST_NOTIFICATIONS; на старых

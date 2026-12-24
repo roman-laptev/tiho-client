@@ -17,6 +17,11 @@
          Без RECORD_AUDIO getUserMedia не откроет микрофон. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <!-- Активный звонок (Модуль 5): Android 14+ требует отдельное разрешение
+         на каждый тип foreground service — для типа microphone это
+         FOREGROUND_SERVICE_MICROPHONE. Тип phoneCall не берём: он требует
+         роли системной звонилки (MANAGE_OWN_CALLS). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -56,8 +61,17 @@
             android:name=".TihoForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
-        <!-- Кнопки «Принять»/«Отклонить» уведомления о входящем звонке
-             (Модуль 4): только внутренние broadcast'ы PendingIntent'ов. -->
+        <!-- Активный звонок (Модуль 5): foreground service типа microphone
+             держит захват микрофона и не даёт системе заморозить процесс, пока
+             идёт разговор. Стартует только с переднего плана (ограничение
+             Android 14+ для типа microphone). -->
+        <service
+            android:name=".TihoCallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <!-- Кнопки уведомлений о звонке: «Отклонить» у входящего (Модуль 4) и
+             «Завершить» у активного (Модуль 5) — только внутренние broadcast'ы
+             PendingIntent'ов. -->
         <receiver
             android:name=".CallActionReceiver"
             android:exported="false" />

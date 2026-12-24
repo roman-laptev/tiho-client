@@ -15,24 +15,37 @@ import java.io.File
 
 // Каналы уведомлений и показ системных уведомлений о сообщениях.
 //
-// Каналов два:
+// Каналы:
 // - tiho_notifications (IMPORTANCE_HIGH) — новые сообщения в фоне;
 // - tiho_background (IMPORTANCE_LOW) — постоянное тихое уведомление
-//   foreground service, который держит WebSocket в фоне (без FCM).
+//   foreground service, который держит WebSocket в фоне (без FCM);
+// - tiho_calls (IMPORTANCE_HIGH) — входящие звонки с кнопками;
+// - tiho_call_active (IMPORTANCE_LOW) — постоянное уведомление активного
+//   звонка (foreground service типа microphone, Модуль 5).
 object TihoNotifications {
     const val MESSAGES_CHANNEL_ID = "tiho_notifications"
     const val SERVICE_CHANNEL_ID = "tiho_background"
     const val CALLS_CHANNEL_ID = "tiho_calls"
+    const val CALL_ACTIVE_CHANNEL_ID = "tiho_call_active"
     const val EXTRA_CHAT_ID = "chatId"
     const val EXTRA_CALL_ID = "callId"
+    const val EXTRA_CALL_ACTION = "callAction"
     const val SERVICE_NOTIFICATION_ID = 1002
 
-    // Действия кнопок уведомления о входящем звонке (BroadcastReceiver).
-    const val ACTION_CALL_ACCEPT = "com.example.messenger_client.CALL_ACCEPT"
-    const val ACTION_CALL_REJECT = "com.example.messenger_client.CALL_REJECT"
+    // Действие кнопки «Принять» уведомления о звонке: кнопка открывает
+    // приложение (PendingIntent.getActivity), а не шлёт broadcast — на Android
+    // 14+ FGS типа microphone нельзя запустить из фона, поэтому accept должен
+    // прийти в Dart уже на переднем плане.
+    const val CALL_ACTION_ACCEPT = "accept"
 
-    // Колбэк кнопок «Принять»/«Отклонить»: MainActivity вешает сюда отправку
-    // события в Dart (MethodChannel `tiho/notifications`, метод `callAction`).
+    // Действия кнопок уведомлений (BroadcastReceiver → CallActionReceiver):
+    // «Отклонить» у входящего звонка и «Завершить» у активного (Модуль 5).
+    const val ACTION_CALL_REJECT = "com.example.messenger_client.CALL_REJECT"
+    const val ACTION_CALL_HANGUP = "com.example.messenger_client.CALL_HANGUP"
+
+    // Колбэк кнопок «Принять»/«Отклонить»/«Завершить»: MainActivity вешает сюда
+    // отправку события в Dart (MethodChannel `tiho/notifications`, метод
+    // `callAction`).
     var onCallAction: ((String, String) -> Unit)? = null
 
     // Регистрирует каналы уведомлений. Повторный вызов безопасен.
@@ -72,6 +85,20 @@ object TihoNotifications {
                 NotificationManager.IMPORTANCE_LOW,
             )
             channel.description = "Держит соединение, чтобы сообщения приходили в фоне"
+            channel.setShowBadge(false)
+            manager.createNotificationChannel(channel)
+        }
+
+        // Активный звонок (Модуль 5): постоянное уведомление foreground service
+        // типа microphone — тихое (звук разговора важнее, лишних сигналов не
+        // нужно), без бейджа.
+        if (manager.getNotificationChannel(CALL_ACTIVE_CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CALL_ACTIVE_CHANNEL_ID,
+                "Активный звонок",
+                NotificationManager.IMPORTANCE_LOW,
+            )
+            channel.description = "Держит микрофон и звонок, пока идёт разговор"
             channel.setShowBadge(false)
             manager.createNotificationChannel(channel)
         }
@@ -137,7 +164,10 @@ object TihoNotifications {
     // Показывает уведомление о входящем звонке с кнопками «Принять» /
     // «Отклонить» (Модуль 4). Тап по уведомлению открывает приложение.
     //
-    // Кнопки — PendingIntent.getBroadcast на CallActionReceiver: он отменяет
+    // «Принять» — PendingIntent.getActivity: открывает MainActivity с extra
+    // `callId` + `callAction=accept` (приложение выходит на передний план, и
+    // Dart поднимает FGS микрофона — с фона это запрещено на Android 14+).
+    // «Отклонить» — PendingIntent.getBroadcast на CallActionReceiver: отменяет
     // уведомление и передаёт действие в Dart (MethodChannel `callAction`).
     fun showCall(
         context: Context,
@@ -158,10 +188,22 @@ object TihoNotifications {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        // «Принять» открывает приложение: MainActivity заберёт extra'ы
+        // `callId` + `callAction=accept` и передаст их в Dart (`callAction`).
+        val acceptIntent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_CALL_ACTION, CALL_ACTION_ACCEPT)
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
         val acceptAction = Notification.Action.Builder(
             Icon.createWithResource(context, android.R.drawable.ic_menu_call),
             "Принять",
-            callActionPending(context, callId, ACTION_CALL_ACCEPT),
+            PendingIntent.getActivity(
+                context,
+                (CALL_ACTION_ACCEPT + callId).hashCode(),
+                acceptIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            ),
         ).build()
         val rejectAction = Notification.Action.Builder(
             Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel),
@@ -200,7 +242,7 @@ object TihoNotifications {
         manager.cancel(callId.hashCode())
     }
 
-    // PendingIntent кнопки «Принять»/«Отклонить» уведомления о звонке.
+    // PendingIntent кнопки-действия уведомления о звонке («Отклонить»).
     private fun callActionPending(
         context: Context,
         callId: String,

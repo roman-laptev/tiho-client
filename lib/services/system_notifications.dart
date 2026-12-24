@@ -26,6 +26,10 @@ class SystemNotifications {
     'tiho/background',
   );
 
+  /// Канал foreground service активного звонка Android (Модуль 5):
+  /// тип `microphone` + постоянное уведомление «Активный звонок · X».
+  static const MethodChannel _callChannel = MethodChannel('tiho/call');
+
   /// Иконка приложения для уведомлений Linux/Windows: тот же PNG, что у окна
   /// (`linux/runner/icons/app_icon.png`), объявлен в `pubspec.yaml` как asset.
   static const String _appIconAsset = 'linux/runner/icons/app_icon.png';
@@ -147,6 +151,7 @@ class SystemNotifications {
       });
       if (isAndroid) {
         unawaited(_deliverInitialChatId(onTap));
+        unawaited(_deliverInitialCallAction());
       }
       return;
     }
@@ -165,6 +170,23 @@ class SystemNotifications {
       if (initial != null && initial.isNotEmpty) onTap(initial);
     } catch (e) {
       debugPrint('SystemNotifications getInitialChatId error: $e');
+    }
+  }
+
+  /// Забирает действие кнопки «Принять» из intent запуска (Android, холодный
+  /// старт по уведомлению о входящем звонке): нативная сторона отдаёт его один
+  /// раз через `getInitialCallAction`. Ошибку канала (например, в тестах)
+  /// глотаем — звонок просто не примется автоматически.
+  static Future<void> _deliverInitialCallAction() async {
+    try {
+      final args = await _channel.invokeMethod<Map>('getInitialCallAction');
+      final action = args?['action'] as String?;
+      final callId = args?['callId'] as String?;
+      if (action != null && callId != null && callId.isNotEmpty) {
+        _onCallAction?.call(action, callId);
+      }
+    } catch (e) {
+      debugPrint('SystemNotifications getInitialCallAction error: $e');
     }
   }
 
@@ -423,6 +445,39 @@ class SystemNotifications {
       await _backgroundChannel.invokeMethod<void>('stop');
     } catch (e) {
       debugPrint('SystemNotifications stopBackground error: $e');
+    }
+  }
+
+  /// Запускает foreground service активного звонка Android (Модуль 5):
+  /// тип `microphone` (микрофон и процесс не заморозит система, пока идёт
+  /// разговор) + постоянное уведомление «Активный звонок · X» с кнопкой
+  /// «Завершить». На других платформах — no-op.
+  ///
+  /// Вызывать только с переднего плана: Android 14+ запрещает старт FGS типа
+  /// `microphone` из фона (нативная сторона ошибку старта логирует).
+  static Future<void> startCallForeground({
+    required String callId,
+    required String peerName,
+  }) async {
+    if (!isAndroid) return;
+    try {
+      await _callChannel.invokeMethod<void>('startCallForeground', {
+        'callId': callId,
+        'peerName': peerName,
+      });
+    } catch (e) {
+      debugPrint('SystemNotifications startCallForeground error: $e');
+    }
+  }
+
+  /// Останавливает foreground service активного звонка Android (звонок
+  /// завершён/отклонён/оборвался). На других платформах — no-op.
+  static Future<void> stopCallForeground() async {
+    if (!isAndroid) return;
+    try {
+      await _callChannel.invokeMethod<void>('stopCallForeground');
+    } catch (e) {
+      debugPrint('SystemNotifications stopCallForeground error: $e');
     }
   }
 }
