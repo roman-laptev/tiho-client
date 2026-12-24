@@ -24,6 +24,10 @@ const Duration kCallConnectTimeout = Duration(seconds: 30);
 /// `ice_servers` в `auth_ok`.
 const int kDefaultTurnPort = 3478;
 
+/// Интервал опроса WebRTC-статистики звука в соединённом звонке
+/// (диагностика «идёт ли звук» — см. `CallService.onStats`).
+const Duration kCallStatsInterval = Duration(seconds: 2);
+
 /// Состояния звонка.
 ///
 /// `idle → calling → ringing → connected → ended`:
@@ -187,6 +191,158 @@ Map<String, dynamic> buildIceConfiguration({
   };
 }
 
+/// Снимок WebRTC-статистики звука звонка (диагностика: идут ли пакеты и
+/// есть ли уровень голоса собеседника). Источник — `getStats()`
+/// (`inbound-rtp`/`outbound-rtp` + выбранная `candidate-pair`).
+class CallAudioStats {
+  const CallAudioStats({
+    this.packetsSent = 0,
+    this.bytesSent = 0,
+    this.packetsReceived = 0,
+    this.bytesReceived = 0,
+    this.packetsLost = 0,
+    this.jitter,
+    this.audioLevel,
+    this.totalAudioEnergy,
+    this.rttMs,
+    this.candidatePair,
+  });
+
+  /// Отправлено в сторону собеседника (наш микрофон).
+  final int packetsSent;
+  final int bytesSent;
+
+  /// Получено от собеседника (его голос).
+  final int packetsReceived;
+  final int bytesReceived;
+  final int packetsLost;
+
+  /// Дрожание (джиттер) входящего потока, секунды.
+  final double? jitter;
+
+  /// Уровень громкости входящего звука (0..1); null — платформа не отдала.
+  final double? audioLevel;
+
+  /// Накопленная энергия входящего звука (растёт, пока собеседник говорит).
+  final double? totalAudioEnergy;
+
+  /// Round-trip time выбранной пары кандидатов, миллисекунды.
+  final double? rttMs;
+
+  /// Типы кандидатов выбранной пары: `host→srflx`, `relay→host`, ...
+  final String? candidatePair;
+
+  /// От собеседника уже пришли аудиоданные (без этого звука нет).
+  bool get hasIncoming => packetsReceived > 0 || bytesReceived > 0;
+
+  /// Строка для лога: `in(pkts=.. bytes=.. lost=.. jitter=.. level=..
+  /// energy=..) out(pkts=.. bytes=..) rtt=..ms pair=..`.
+  String toLogLine() {
+    String opt(num? v, {int digits = 3}) =>
+        v == null ? '-' : v.toStringAsFixed(digits);
+    final rtt = rttMs == null ? '-' : '${rttMs!.toStringAsFixed(0)}ms';
+    return 'in(pkts=$packetsReceived bytes=$bytesReceived '
+        'lost=$packetsLost jitter=${opt(jitter, digits: 4)} '
+        'level=${opt(audioLevel)} energy=${opt(totalAudioEnergy)}) '
+        'out(pkts=$packetsSent bytes=$bytesSent) '
+        'rtt=$rtt pair=${candidatePair ?? '-'}';
+  }
+
+  @override
+  String toString() => 'CallAudioStats(${toLogLine()})';
+}
+
+/// Разбор отчётов `RTCPeerConnection.getStats()` в [CallAudioStats].
+///
+/// Звонки только голосовые, поэтому `inbound-rtp`/`outbound-rtp` без
+/// `kind`/`mediaType` тоже считаем звуком. По выбранной `candidate-pair`
+/// видно, идёт ли соединение напрямую (host/srflx) или через TURN (relay).
+/// null — отчётов по звуку ещё нет.
+CallAudioStats? parseAudioStats(Iterable<webrtc.StatsReport> reports) {
+  num? packetsSent, bytesSent, packetsReceived, bytesReceived, packetsLost;
+  num? jitter, audioLevel, audioEnergy, rtt;
+  String? selectedLocal, selectedRemote;
+  final candidateTypes = <String, String>{};
+
+  for (final r in reports) {
+    // Кандидаты: в libwebrtc (flutter_webrtc) — local-candidate и
+    // remote-candidate, в браузерном API — candidate.
+    if (r.type == 'candidate' ||
+        r.type == 'local-candidate' ||
+        r.type == 'remote-candidate') {
+      final t = r.values['candidateType'];
+      if (t is String) candidateTypes[r.id] = t;
+    }
+  }
+
+  for (final r in reports) {
+    final v = r.values;
+    if (r.type == 'inbound-rtp' && _isAudioReport(v)) {
+      bytesReceived = _num(v['bytesReceived']) ?? bytesReceived;
+      packetsReceived = _num(v['packetsReceived']) ?? packetsReceived;
+      packetsLost = _num(v['packetsLost']) ?? packetsLost;
+      jitter = _num(v['jitter']) ?? jitter;
+      audioLevel = _num(v['audioLevel']) ?? audioLevel;
+      audioEnergy = _num(v['totalAudioEnergy']) ?? audioEnergy;
+    } else if (r.type == 'outbound-rtp' && _isAudioReport(v)) {
+      bytesSent = _num(v['bytesSent']) ?? bytesSent;
+      packetsSent = _num(v['packetsSent']) ?? packetsSent;
+    } else if (r.type == 'candidate-pair') {
+      // Выбранная пара: nominated в libwebrtc, selected в части реализаций.
+      final chosen =
+          v['nominated'] == true ||
+          v['selected'] == true ||
+          v['state'] == 'succeeded';
+      if (chosen) {
+        rtt = _num(v['currentRoundTripTime']) ?? rtt;
+        selectedLocal = v['localCandidateId'] as String? ?? selectedLocal;
+        selectedRemote = v['remoteCandidateId'] as String? ?? selectedRemote;
+      }
+    }
+  }
+
+  if (bytesReceived == null &&
+      packetsReceived == null &&
+      bytesSent == null &&
+      packetsSent == null) {
+    return null;
+  }
+
+  String? pair;
+  if (selectedLocal != null && selectedRemote != null) {
+    final local = candidateTypes[selectedLocal];
+    final remote = candidateTypes[selectedRemote];
+    if (local != null && remote != null) pair = '$local→$remote';
+  }
+
+  return CallAudioStats(
+    packetsSent: (packetsSent ?? 0).toInt(),
+    bytesSent: (bytesSent ?? 0).toInt(),
+    packetsReceived: (packetsReceived ?? 0).toInt(),
+    bytesReceived: (bytesReceived ?? 0).toInt(),
+    packetsLost: (packetsLost ?? 0).toInt(),
+    jitter: jitter?.toDouble(),
+    audioLevel: audioLevel?.toDouble(),
+    totalAudioEnergy: audioEnergy?.toDouble(),
+    // currentRoundTripTime в отчётах — в секундах.
+    rttMs: rtt == null ? null : rtt * 1000.0,
+    candidatePair: pair,
+  );
+}
+
+/// Звуковой ли это отчёт (у голосовых звонков других типов медиа нет).
+bool _isAudioReport(Map<dynamic, dynamic> values) {
+  final kind = values['kind'] ?? values['mediaType'];
+  return kind == null || kind == 'audio';
+}
+
+/// Число из значения отчёта (строки тоже встречаются в части платформ).
+num? _num(Object? v) {
+  if (v is num) return v;
+  if (v is String) return num.tryParse(v);
+  return null;
+}
+
 /// Фасад над WebRTC (RTCPeerConnection + микрофон).
 ///
 /// Реализация по умолчанию — [FlutterCallRtc] поверх flutter_webrtc; в
@@ -227,6 +383,11 @@ abstract class CallRtc {
 
   /// Закрывает peer connection и останавливает микрофон (идемпотентно).
   Future<void> close();
+
+  /// Статистика звука (`getStats()`) — для диагностики «идёт ли звук»
+  /// (`CallService.onStats`). null — соединения нет или платформа
+  /// статистику не отдала; ошибки платформы наружу не выпускаем.
+  Future<CallAudioStats?> audioStats();
 }
 
 /// Реализация [CallRtc] поверх flutter_webrtc.
@@ -337,6 +498,19 @@ class FlutterCallRtc implements CallRtc {
   }
 
   @override
+  Future<CallAudioStats?> audioStats() async {
+    final pc = _pc;
+    if (pc == null) return null;
+    try {
+      final reports = await pc.getStats();
+      return parseAudioStats(reports);
+    } catch (_) {
+      // Платформа не умеет getStats — диагностика просто молчит.
+      return null;
+    }
+  }
+
+  @override
   Future<void> setMicrophoneMuted(bool muted) async {
     // Трек: `enabled=false` прекращает отправку голоса на всех платформах
     // (включая Linux, где микшер устройства плагин не умеет глушить).
@@ -424,6 +598,8 @@ class CallService {
     required Map<String, dynamic> Function() iceConfiguration,
     this.timeout = kCallTimeout,
     this.connectTimeout = kCallConnectTimeout,
+    this.statsInterval = kCallStatsInterval,
+    this.onStats,
   }) : _send = send,
        _createRtc = createRtc,
        _iceConfiguration = iceConfiguration;
@@ -433,6 +609,14 @@ class CallService {
 
   /// Таймаут ICE-соединения после answer (страховка от «зависшего» звонка).
   final Duration connectTimeout;
+
+  /// Интервал опроса статистики звука (`getStats()`) в соединённом звонке.
+  final Duration statsInterval;
+
+  /// Колбэк диагностики звука: строка `[call][stats] ...` раз в
+  /// [statsInterval], пока звонок в `connected`. Задаётся только в
+  /// debug-сборке (`kDebugMode`); null — статистику не опрашиваем вовсе.
+  final void Function(String line)? onStats;
 
   final CallSignaler _send;
   final CallRtcFactory _createRtc;
@@ -457,6 +641,10 @@ class CallService {
   webrtc.MediaStream? _remoteStream;
   Timer? _timeoutTimer;
   Timer? _connectTimer;
+
+  /// Таймер опроса статистики звука (только в `connected` и только когда
+  /// задан [onStats]).
+  Timer? _statsTimer;
 
   /// Удалённое описание установлено — можно применять ICE-кандидаты.
   bool _remoteDescriptionSet = false;
@@ -802,6 +990,8 @@ class CallService {
       _cancelTimers();
       _connectedAt = DateTime.now();
       _set(CallState.connected);
+      // Диагностика звука: опрос getStats(), пока звонок соединён.
+      _armStats();
       return;
     }
     // failed/closed — соединения больше нет, звонок завершаем.
@@ -845,6 +1035,36 @@ class CallService {
     _cancelTimeout();
     _connectTimer?.cancel();
     _connectTimer = null;
+    _statsTimer?.cancel();
+    _statsTimer = null;
+  }
+
+  /// Запуск опроса статистики звука (только в `connected` и только в
+  /// debug-диагностике: без [onStats] таймер не заводим).
+  void _armStats() {
+    if (onStats == null || _statsTimer != null) return;
+    _statsTimer = Timer.periodic(statsInterval, (_) {
+      unawaited(_pollStats());
+    });
+  }
+
+  /// Один опрос `getStats()` с выводом строки диагностики в [onStats].
+  Future<void> _pollStats() async {
+    final log = onStats;
+    if (log == null) return;
+    final rtc = _rtc;
+    if (rtc == null || _state != CallState.connected) return;
+    CallAudioStats? stats;
+    try {
+      stats = await rtc.audioStats();
+    } catch (_) {
+      stats = null;
+    }
+    if (stats == null) {
+      log('[call][stats] call=$_callId getStats: нет данных');
+      return;
+    }
+    log('[call][stats] call=$_callId ${stats.toLogLine()}');
   }
 
   /// Завершение звонка: (опционально) `call_end`, close, состояние ended.

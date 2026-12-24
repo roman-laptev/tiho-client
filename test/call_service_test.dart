@@ -89,6 +89,22 @@ class _FakeRtc implements CallRtc {
     closed = true;
   }
 
+  /// Что вернёт [audioStats] (null — «платформа не отдала статистику»).
+  CallAudioStats? stats;
+
+  /// Сколько раз опрашивали статистику звука.
+  int statsPolls = 0;
+
+  /// Эмулировать ошибку платформы при опросе статистики.
+  bool throwOnStats = false;
+
+  @override
+  Future<CallAudioStats?> audioStats() async {
+    statsPolls++;
+    if (throwOnStats) throw StateError('stats failed');
+    return stats;
+  }
+
   /// Событие платформы: собран локальный ICE-кандидат.
   void emitLocalIce(String candidate) => onIceCandidate?.call(<String, dynamic>{
     'candidate': candidate,
@@ -118,6 +134,8 @@ _Harness _harness({
   Duration timeout = const Duration(seconds: 30),
   Duration connectTimeout = const Duration(seconds: 30),
   bool emitIceOnLocalDescription = false,
+  Duration statsInterval = const Duration(milliseconds: 10),
+  void Function(String line)? onStats,
 }) {
   final h = _Harness();
   h.service = CallService(
@@ -139,6 +157,8 @@ _Harness _harness({
     ),
     timeout: timeout,
     connectTimeout: connectTimeout,
+    statsInterval: statsInterval,
+    onStats: onStats,
   );
   h.service.onChanged = (snap) => h.lastSnapshot = snap;
   addTearDown(h.service.dispose);
@@ -147,6 +167,13 @@ _Harness _harness({
 
 /// SDP-заглушка кадра (содержимое для логики сервиса не важно).
 const String _sdp = 'v=0\r\n';
+
+/// Отчёт `getStats()` для проверки [parseAudioStats] (без платформы).
+webrtc.StatsReport _report(
+  String id,
+  String type,
+  Map<String, dynamic> values,
+) => webrtc.StatsReport(id, type, 0, values);
 
 void main() {
   group('buildIceConfiguration', () {
@@ -568,6 +595,205 @@ void main() {
 
       expect(h.service.state, CallState.calling);
       expect(h.lastSnapshot?.muted, isTrue);
+    });
+  });
+
+  group('parseAudioStats (разбор getStats)', () {
+    test('inbound/outbound audio и выбранная пара кандидатов', () {
+      final stats = parseAudioStats(<webrtc.StatsReport>[
+        _report('C1', 'candidate', {'candidateType': 'host'}),
+        _report('C2', 'candidate', {'candidateType': 'srflx'}),
+        _report('I1', 'inbound-rtp', {
+          'kind': 'audio',
+          'packetsReceived': 100,
+          'bytesReceived': 16000,
+          'packetsLost': 2,
+          'jitter': 0.004,
+          'audioLevel': 0.5,
+          'totalAudioEnergy': 1.5,
+        }),
+        _report('O1', 'outbound-rtp', {
+          'kind': 'audio',
+          'packetsSent': 98,
+          'bytesSent': 15680,
+        }),
+        _report('P1', 'candidate-pair', {
+          'nominated': true,
+          'currentRoundTripTime': 0.012,
+          'localCandidateId': 'C1',
+          'remoteCandidateId': 'C2',
+        }),
+      ]);
+
+      expect(stats, isNotNull);
+      expect(stats!.packetsReceived, 100);
+      expect(stats.bytesReceived, 16000);
+      expect(stats.packetsLost, 2);
+      expect(stats.jitter, closeTo(0.004, 1e-9));
+      expect(stats.audioLevel, 0.5);
+      expect(stats.totalAudioEnergy, 1.5);
+      expect(stats.packetsSent, 98);
+      expect(stats.bytesSent, 15680);
+      // currentRoundTripTime в отчётах — секунды, в снимке — миллисекунды.
+      expect(stats.rttMs, closeTo(12, 1e-6));
+      expect(stats.candidatePair, 'host→srflx');
+      expect(stats.hasIncoming, isTrue);
+    });
+
+    test('кандидаты libwebrtc: local-candidate/remote-candidate', () {
+      final stats = parseAudioStats(<webrtc.StatsReport>[
+        _report('L1', 'local-candidate', {'candidateType': 'host'}),
+        _report('R1', 'remote-candidate', {'candidateType': 'relay'}),
+        _report('I1', 'inbound-rtp', {
+          'kind': 'audio',
+          'packetsReceived': 10,
+          'bytesReceived': 160,
+        }),
+        _report('P1', 'candidate-pair', {
+          'nominated': true,
+          'currentRoundTripTime': 0.003,
+          'localCandidateId': 'L1',
+          'remoteCandidateId': 'R1',
+        }),
+      ]);
+
+      expect(stats, isNotNull);
+      expect(stats!.candidatePair, 'host→relay');
+      expect(stats.rttMs, closeTo(3, 1e-6));
+    });
+
+    test('видео-отчёты игнорируются, отчёт без kind считается звуком', () {
+      final stats = parseAudioStats(<webrtc.StatsReport>[
+        _report('V1', 'inbound-rtp', {
+          'kind': 'video',
+          'packetsReceived': 999,
+          'bytesReceived': 999,
+        }),
+        _report('A1', 'inbound-rtp', {
+          'packetsReceived': 7,
+          'bytesReceived': 112,
+        }),
+      ]);
+
+      expect(stats, isNotNull);
+      expect(stats!.packetsReceived, 7);
+      expect(stats.bytesReceived, 112);
+      expect(stats.audioLevel, isNull);
+    });
+
+    test('отчётов по звуку нет → null', () {
+      expect(parseAudioStats(const <webrtc.StatsReport>[]), isNull);
+      expect(
+        parseAudioStats(<webrtc.StatsReport>[
+          _report('P1', 'candidate-pair', {'nominated': true}),
+        ]),
+        isNull,
+      );
+    });
+
+    test('toLogLine: отсутствующие поля печатаются как "-"', () {
+      const stats = CallAudioStats(packetsReceived: 1, bytesReceived: 2);
+      final line = stats.toLogLine();
+      expect(line, contains('in(pkts=1 bytes=2 lost=0'));
+      expect(line, contains('level=-'));
+      expect(line, contains('rtt=-'));
+      expect(line, contains('pair=-'));
+      expect(const CallAudioStats().hasIncoming, isFalse);
+    });
+  });
+
+  group('диагностика звука: опрос getStats в connected', () {
+    /// Довести звонок до `connected` (исходящий, собеседник `bob`).
+    Future<void> connect(_Harness h) async {
+      await h.service.startCall('bob');
+      await h.service.handleAnswer(<String, dynamic>{
+        'type': 'call_answer',
+        'call_id': h.service.callId,
+        'sdp': _sdp,
+      });
+      h.rtcs.single.emitState('connected');
+    }
+
+    test('строка [call][stats] содержит счётчики in/out и pair', () async {
+      final lines = <String>[];
+      final h = _harness(onStats: lines.add);
+      await connect(h);
+      h.rtcs.single.stats = const CallAudioStats(
+        packetsReceived: 50,
+        bytesReceived: 8000,
+        audioLevel: 0.25,
+        packetsSent: 51,
+        bytesSent: 8100,
+        rttMs: 12,
+        candidatePair: 'host→host',
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      expect(lines, isNotEmpty);
+      final line = lines.last;
+      expect(line, contains('[call][stats]'));
+      expect(line, contains('call=${h.service.callId}'));
+      expect(line, contains('in(pkts=50 bytes=8000'));
+      expect(line, contains('out(pkts=51 bytes=8100'));
+      expect(line, contains('level=0.250'));
+      expect(line, contains('rtt=12ms pair=host→host'));
+    });
+
+    test('без статистики платформы пишем «нет данных», звонок жив', () async {
+      final lines = <String>[];
+      final h = _harness(onStats: lines.add);
+      await connect(h);
+
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(lines, isNotEmpty);
+      expect(lines.last, contains('getStats: нет данных'));
+      expect(h.service.state, CallState.connected);
+    });
+
+    test('ошибка платформы в getStats не роняет звонок', () async {
+      final lines = <String>[];
+      final h = _harness(onStats: lines.add);
+      await connect(h);
+      h.rtcs.single.throwOnStats = true;
+
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(lines.last, contains('getStats: нет данных'));
+      expect(h.service.state, CallState.connected);
+    });
+
+    test('опрос прекращается после завершения звонка', () async {
+      final lines = <String>[];
+      final h = _harness(onStats: lines.add);
+      await connect(h);
+      h.rtcs.single.stats = const CallAudioStats(
+        packetsReceived: 1,
+        bytesReceived: 2,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(lines, isNotEmpty);
+
+      await h.service.endCall();
+      final after = lines.length;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      expect(lines.length, after);
+    });
+
+    test('без onStats (release) статистика не опрашивается', () async {
+      final h = _harness();
+      await connect(h);
+
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(h.rtcs.single.statsPolls, 0);
+    });
+
+    test('FlutterCallRtc.audioStats без соединения → null', () async {
+      final rtc = FlutterCallRtc(<String, dynamic>{});
+      expect(await rtc.audioStats(), isNull);
     });
   });
 }

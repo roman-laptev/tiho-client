@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -76,6 +77,9 @@ class CallNotifier extends Notifier<CallSnapshot> {
       send: (frame) => ref.read(wsClientProvider).send(frame),
       createRtc: (cfg) => FlutterCallRtc(cfg),
       iceConfiguration: _iceConfiguration,
+      // Диагностика звука (Linux↔Android): в debug-сборке раз в 2 с пишем
+      // `[call][stats] ...` в консоль (flutter run / logcat).
+      onStats: kDebugMode ? debugPrint : null,
     );
     svc.onChanged = _onSnapshot;
     _service = svc;
