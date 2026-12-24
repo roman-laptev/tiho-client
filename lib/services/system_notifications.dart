@@ -30,12 +30,29 @@ class SystemNotifications {
   /// (`linux/runner/icons/app_icon.png`), объявлен в `pubspec.yaml` как asset.
   static const String _appIconAsset = 'linux/runner/icons/app_icon.png';
 
+  /// Префикс payload уведомлений о входящем звонке (`call:<callId>`):
+  /// отличается от chatId уведомлений о сообщениях.
+  static const String _callPayloadPrefix = 'call:';
+
   static bool _permissionRequested = false;
   static bool _permissionGranted = false;
 
   /// Обработчик тапа по уведомлению (запоминаем в [init]: плагин десктопа
   /// может доставить нажатие и после ленивой инициализации).
   static void Function(String chatId)? _onTap;
+
+  /// Обработчик тапа по уведомлению о входящем звонке (Linux/Windows):
+  /// payload — `call:<callId>`.
+  static void Function(String callId)? _onCallTap;
+
+  /// Обработчик кнопок «Принять»/«Отклонить» уведомления о звонке:
+  /// Android — `callAction` из нативного канала, Linux — action плагина.
+  /// Первый аргумент — `accept` или `reject`.
+  static void Function(String action, String callId)? _onCallAction;
+
+  /// id уведомлений плагина по `callId` — чтобы отменить нужное
+  /// (`_plugin.cancel(id)`), когда звонок принят/отклонён/завершён.
+  static final Map<String, int> _callNotificationIds = <String, int>{};
 
   /// Готовность инициализации плагина десктопа. `show` ждёт её, чтобы
   /// уведомление не потерялось, если сообщение пришло сразу после старта.
@@ -84,6 +101,9 @@ class SystemNotifications {
   @visibleForTesting
   static void debugResetPlugin() {
     _onTap = null;
+    _onCallTap = null;
+    _onCallAction = null;
+    _callNotificationIds.clear();
     _pluginReady = null;
     _nextId = 1;
     debugPlugin = null;
@@ -95,9 +115,15 @@ class SystemNotifications {
   /// приложение запущено тапом по уведомлению, в intent запуска лежит extra
   /// `chatId` — передаём его в [onTap] (на macOS поведение прежнее).
   /// На Linux/Windows инициализирует плагин `flutter_local_notifications`.
-  static void init({required void Function(String chatId) onTap}) {
+  static void init({
+    required void Function(String chatId) onTap,
+    void Function(String callId)? onCallTap,
+    void Function(String action, String callId)? onCallAction,
+  }) {
     if (!isSupported) return;
     _onTap = onTap;
+    _onCallTap = onCallTap;
+    _onCallAction = onCallAction;
     // Android/macOS — прежний нативный канал (обработчик тапа + холодный
     // старт по intent на Android).
     if (isAndroid || isMacOS) {
@@ -107,6 +133,14 @@ class SystemNotifications {
           final chatId = args is Map ? args['chatId'] as String? : null;
           if (chatId != null && chatId.isNotEmpty) {
             onTap(chatId);
+          }
+        } else if (call.method == 'callAction') {
+          // Кнопки «Принять»/«Отклонить» уведомления о входящем звонке.
+          final args = call.arguments;
+          final action = args is Map ? args['action'] as String? : null;
+          final callId = args is Map ? args['callId'] as String? : null;
+          if (action != null && callId != null && callId.isNotEmpty) {
+            _onCallAction?.call(action, callId);
           }
         }
         return null;
@@ -225,10 +259,23 @@ class SystemNotifications {
     }
   }
 
-  /// Тап по уведомлению плагина: payload — это chatId из [show].
+  /// Тап по уведомлению плагина: payload — chatId из [show] либо
+  /// `call:<callId>` из [showCall]. У звонка дополнительно action кнопки
+  /// («Принять»/«Отклонить»).
   static void _handleNotificationResponse(NotificationResponse response) {
     final payload = response.payload;
     if (payload == null || payload.isEmpty) return;
+    if (payload.startsWith(_callPayloadPrefix)) {
+      final callId = payload.substring(_callPayloadPrefix.length);
+      if (callId.isEmpty) return;
+      final actionId = response.actionId;
+      if (actionId != null && actionId.isNotEmpty) {
+        _onCallAction?.call(actionId, callId);
+      } else {
+        _onCallTap?.call(callId);
+      }
+      return;
+    }
     _onTap?.call(payload);
   }
 
@@ -260,6 +307,99 @@ class SystemNotifications {
       );
     } catch (e) {
       debugPrint('SystemNotifications show error: $e');
+    }
+  }
+
+  /// Показывает системное уведомление о входящем звонке (Модуль 4).
+  ///
+  /// Android — канал `tiho_calls` (высокий приоритет) с кнопками «Принять» /
+  /// «Отклонить» (нативный канал `tiho/notifications`, метод `showCall`).
+  /// Linux/Windows — плагин: заголовок «Входящий звонок», тело «X звонит»,
+  /// кнопки `LinuxNotificationAction` («Принять»/«Отклонить»), payload
+  /// `call:<callId>`. Клик по уведомлению — [init.onCallTap], кнопки —
+  /// [init.onCallAction].
+  static Future<void> showCall({
+    required String callId,
+    required String peerName,
+    String? avatarPath,
+  }) async {
+    if (!isSupported) return;
+    final name = peerName.trim().isEmpty ? 'Неизвестный' : peerName.trim();
+    if (isPluginDesktop) {
+      await _showCallWithPlugin(callId: callId, peerName: name);
+      return;
+    }
+    await requestPermission();
+    try {
+      await _channel.invokeMethod<void>('showCall', {
+        'callId': callId,
+        'peerName': name,
+        if (avatarPath != null && avatarPath.isNotEmpty)
+          'avatarPath': avatarPath,
+      });
+    } catch (e) {
+      debugPrint('SystemNotifications showCall error: $e');
+    }
+  }
+
+  /// Убирает уведомление о входящем звонке (звонок принят, отклонён или
+  /// завершился/истёк таймаут).
+  static Future<void> cancelCall(String callId) async {
+    if (!isSupported) return;
+    if (isPluginDesktop) {
+      final id = _callNotificationIds.remove(callId);
+      if (id == null) return;
+      try {
+        await (_pluginReady ??= _initializePlugin());
+        await _plugin.cancel(id: id);
+      } catch (e) {
+        debugPrint('SystemNotifications cancelCall error: $e');
+      }
+      return;
+    }
+    try {
+      await _channel.invokeMethod<void>('cancelCall', {'callId': callId});
+    } catch (e) {
+      debugPrint('SystemNotifications cancelCall error: $e');
+    }
+  }
+
+  /// Уведомление о звонке через `flutter_local_notifications` (Linux/Windows).
+  static Future<void> _showCallWithPlugin({
+    required String callId,
+    required String peerName,
+  }) async {
+    try {
+      await (_pluginReady ??= _initializePlugin());
+      // Один id на callId: повторный показ того же звонка подменяет
+      // уведомление, а не плодит копии (как `replaces_id` на Linux).
+      var id = _callNotificationIds[callId];
+      if (id == null) {
+        id = _nextId;
+        _nextId = id >= 0x7fffffff ? 1 : id + 1;
+        _callNotificationIds[callId] = id;
+      }
+      await _plugin.show(
+        id: id,
+        title: 'Входящий звонок',
+        body: '$peerName звонит',
+        notificationDetails: NotificationDetails(
+          linux: LinuxNotificationDetails(
+            icon: AssetsLinuxIcon(_appIconAsset),
+            urgency: LinuxNotificationUrgency.critical,
+            // Кнопки работают не во всех DE (GNOME может их не показать) —
+            // тогда останется обычное уведомление и клик по нему.
+            actions: const <LinuxNotificationAction>[
+              LinuxNotificationAction(key: 'accept', label: 'Принять'),
+              LinuxNotificationAction(key: 'reject', label: 'Отклонить'),
+            ],
+          ),
+          windows: const WindowsNotificationDetails(),
+        ),
+        payload: '$_callPayloadPrefix$callId',
+      );
+    } catch (e) {
+      debugPrint('SystemNotifications showCall error: $e');
     }
   }
 

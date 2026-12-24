@@ -53,6 +53,14 @@ class FakeNotificationsPlugin implements FlutterLocalNotificationsPlugin {
     ));
   }
 
+  /// Отменённые уведомления (id вызовов `cancel`).
+  final List<int> cancels = [];
+
+  @override
+  Future<void> cancel({required int id, String? tag}) async {
+    cancels.add(id);
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

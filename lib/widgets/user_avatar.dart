@@ -39,10 +39,14 @@ class _UserAvatarState extends ConsumerState<UserAvatar> {
   @override
   void initState() {
     super.initState();
-    // Каталог кэша нужен для синхронной проверки файла в build.
-    AvatarService(token: '').cacheDir().then((d) {
-      if (mounted) setState(() => _cacheDirPath = d.path);
-    });
+    // Каталог кэша нужен для синхронной проверки файла в build. Ошибку
+    // платформенного канала (например, в тестах) глотаем — останется заглушка.
+    AvatarService(token: '')
+        .cacheDir()
+        .then((d) {
+          if (mounted) setState(() => _cacheDirPath = d.path);
+        })
+        .catchError((_) {});
   }
 
   Future<String?> _token() async {

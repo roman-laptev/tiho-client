@@ -7,6 +7,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart' as webrtc;
@@ -65,6 +66,9 @@ class CallSnapshot {
     this.peerId,
     this.incoming = false,
     this.endReason,
+    this.connectedAt,
+    this.muted = false,
+    this.speakerOn = false,
   });
 
   /// Нет звонка.
@@ -84,6 +88,16 @@ class CallSnapshot {
   /// Причина завершения (только в состоянии [CallState.ended]).
   final CallEndReason? endReason;
 
+  /// Момент установления соединения (для таймера длительности в UI).
+  /// null, пока звонок не в [CallState.connected].
+  final DateTime? connectedAt;
+
+  /// Микрофон выключен кнопкой в UI.
+  final bool muted;
+
+  /// Включена громкая связь (только Android/iOS).
+  final bool speakerOn;
+
   /// Звонок идёт (идёт вызов, звенит или уже соединён).
   bool get isActive =>
       state == CallState.calling ||
@@ -97,15 +111,28 @@ class CallSnapshot {
       other.callId == callId &&
       other.peerId == peerId &&
       other.incoming == incoming &&
-      other.endReason == endReason;
+      other.endReason == endReason &&
+      other.connectedAt == connectedAt &&
+      other.muted == muted &&
+      other.speakerOn == speakerOn;
 
   @override
-  int get hashCode => Object.hash(state, callId, peerId, incoming, endReason);
+  int get hashCode => Object.hash(
+    state,
+    callId,
+    peerId,
+    incoming,
+    endReason,
+    connectedAt,
+    muted,
+    speakerOn,
+  );
 
   @override
   String toString() =>
       'CallSnapshot($state, call=$callId, peer=$peerId, '
-      'incoming=$incoming, reason=$endReason)';
+      'incoming=$incoming, reason=$endReason, muted=$muted, '
+      'speaker=$speakerOn)';
 }
 
 /// Конфигурация RTCPeerConnection из URL, присланных сервером в
@@ -191,6 +218,12 @@ abstract class CallRtc {
 
   /// Добавляет удалённый ICE-кандидат (RTCIceCandidateInit как JSON).
   Future<void> addIceCandidate(Map<String, dynamic> candidate);
+
+  /// Выключает/включает микрофон (кнопка «Микрофон» в UI).
+  Future<void> setMicrophoneMuted(bool muted);
+
+  /// Включает/выключает громкую связь (только Android/iOS; на десктопе no-op).
+  Future<void> setSpeakerphoneOn(bool enabled);
 
   /// Закрывает peer connection и останавливает микрофон (идемпотентно).
   Future<void> close();
@@ -304,6 +337,33 @@ class FlutterCallRtc implements CallRtc {
   }
 
   @override
+  Future<void> setMicrophoneMuted(bool muted) async {
+    // Трек: `enabled=false` прекращает отправку голоса на всех платформах
+    // (включая Linux, где микшер устройства плагин не умеет глушить).
+    final local = _local;
+    if (local != null) {
+      for (final track in local.getAudioTracks()) {
+        try {
+          track.enabled = !muted;
+        } catch (_) {}
+      }
+    }
+    // Уровень аудиоустройства: Android/iOS/macOS (на остальных — no-op).
+    try {
+      await webrtc.Helper.setMicrophoneMuted(muted);
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> setSpeakerphoneOn(bool enabled) async {
+    // Громкая связь есть только на мобильных; на десктопе — no-op.
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    try {
+      await webrtc.Helper.setSpeakerphoneOn(enabled);
+    } catch (_) {}
+  }
+
+  @override
   Future<void> close() async {
     final pc = _pc;
     _pc = null;
@@ -386,6 +446,9 @@ class CallService {
   String? _peerId;
   bool _incoming = false;
   CallEndReason? _endReason;
+  DateTime? _connectedAt;
+  bool _muted = false;
+  bool _speakerOn = false;
 
   /// SDP входящего offer — до принятия соединение и микрофон не поднимаем.
   String? _pendingOfferSdp;
@@ -418,6 +481,9 @@ class CallService {
   String? get peerId => _peerId;
   CallEndReason? get endReason => _endReason;
   bool get isIncoming => _incoming;
+  DateTime? get connectedAt => _connectedAt;
+  bool get muted => _muted;
+  bool get speakerOn => _speakerOn;
 
   /// Текущий снимок состояния (для UI/провайдера).
   CallSnapshot get snapshot => CallSnapshot(
@@ -426,6 +492,9 @@ class CallService {
     peerId: _peerId,
     incoming: _incoming,
     endReason: _endReason,
+    connectedAt: _connectedAt,
+    muted: _muted,
+    speakerOn: _speakerOn,
   );
 
   /// Звонок идёт: вызов, входящий ringing или уже соединён.
@@ -571,6 +640,33 @@ class CallService {
     _set(CallState.ended, reason: CallEndReason.reject);
   }
 
+  /// Кнопка «Микрофон»: выключить/включить захват голоса.
+  ///
+  /// Только во время звонка; состояние — в [CallSnapshot.muted]. Ошибки
+  /// платформы не роняют звонок (звук просто останется как был).
+  Future<void> setMicrophoneMuted(bool muted) async {
+    if (!_isBusy) return;
+    _muted = muted;
+    _emit();
+    final rtc = _rtc;
+    if (rtc == null) return;
+    try {
+      await rtc.setMicrophoneMuted(muted);
+    } catch (_) {}
+  }
+
+  /// Кнопка «Динамик» (Android/iOS): громкая связь вкл/выкл.
+  Future<void> setSpeakerphoneOn(bool enabled) async {
+    if (!_isBusy) return;
+    _speakerOn = enabled;
+    _emit();
+    final rtc = _rtc;
+    if (rtc == null) return;
+    try {
+      await rtc.setSpeakerphoneOn(enabled);
+    } catch (_) {}
+  }
+
   /// Входящий `call_end` от собеседника или сервера (`hangup`/`error`/
   /// `timeout`/`offline`). Ответный `call_end` не отправляем.
   Future<void> handleEnd(Map<String, dynamic> frame) async {
@@ -606,6 +702,9 @@ class CallService {
     _peerId = null;
     _incoming = false;
     _endReason = null;
+    _connectedAt = null;
+    _muted = false;
+    _speakerOn = false;
     _pendingOfferSdp = null;
     onChanged = null;
   }
@@ -625,6 +724,9 @@ class CallService {
     _peerId = null;
     _incoming = false;
     _endReason = null;
+    _connectedAt = null;
+    _muted = false;
+    _speakerOn = false;
     _pendingOfferSdp = null;
     _remoteDescriptionSet = false;
     _canSendIce = false;
@@ -698,6 +800,7 @@ class CallService {
     if (connState == 'connected') {
       if (_state == CallState.connected) return;
       _cancelTimers();
+      _connectedAt = DateTime.now();
       _set(CallState.connected);
       return;
     }
@@ -760,6 +863,9 @@ class CallService {
     await _closeRtc();
     _remoteStream = null;
     _pendingOfferSdp = null;
+    // Микрофон/динамик — в исходное состояние (поток уже закрыт).
+    _muted = false;
+    _speakerOn = false;
     _set(CallState.ended, reason: reason);
   }
 

@@ -28,6 +28,13 @@ class _FakeRtc implements CallRtc {
   String? lastRemoteSdp;
   int audioStarts = 0;
   bool closed = false;
+  bool? lastMuted;
+  bool? lastSpeaker;
+  int muteCalls = 0;
+  int speakerCalls = 0;
+
+  /// Эмулировать ошибку платформы при mute (проверка «не роняем звонок»).
+  bool throwOnMute = false;
 
   @override
   Future<void> startLocalAudio() async {
@@ -62,6 +69,19 @@ class _FakeRtc implements CallRtc {
   @override
   Future<void> addIceCandidate(Map<String, dynamic> candidate) async {
     remoteCandidates.add(candidate);
+  }
+
+  @override
+  Future<void> setMicrophoneMuted(bool muted) async {
+    muteCalls++;
+    lastMuted = muted;
+    if (throwOnMute) throw StateError('mute failed');
+  }
+
+  @override
+  Future<void> setSpeakerphoneOn(bool enabled) async {
+    speakerCalls++;
+    lastSpeaker = enabled;
   }
 
   @override
@@ -463,6 +483,91 @@ void main() {
       expect(h.lastSnapshot?.state, CallState.calling);
       expect(h.lastSnapshot?.peerId, 'bob');
       expect(h.lastSnapshot?.isActive, isTrue);
+    });
+  });
+
+  // Модуль 4: поля для UI (таймер длительности, микрофон, динамик).
+  group('управление звонком (UI)', () {
+    test('connected фиксирует connectedAt в снимке', () async {
+      final h = _harness();
+      await h.service.startCall('bob');
+      expect(h.lastSnapshot?.connectedAt, isNull);
+      await h.service.handleAnswer(<String, dynamic>{
+        'type': 'call_answer',
+        'call_id': h.service.callId,
+        'sdp': _sdp,
+      });
+      final before = DateTime.now();
+      h.rtcs.single.emitState('connected');
+      final at = h.lastSnapshot?.connectedAt;
+      expect(at, isNotNull);
+      // Момент соединения — между началом теста и «сейчас».
+      expect(at!.isBefore(before.add(const Duration(seconds: 1))), isTrue);
+      expect(h.service.connectedAt, at);
+    });
+
+    test('микрофон: mute/unmute идёт в RTC и в снимок', () async {
+      final h = _harness();
+      await h.service.startCall('bob');
+      final rtc = h.rtcs.single;
+
+      await h.service.setMicrophoneMuted(true);
+      expect(h.lastSnapshot?.muted, isTrue);
+      expect(rtc.lastMuted, isTrue);
+      expect(rtc.muteCalls, 1);
+
+      await h.service.setMicrophoneMuted(false);
+      expect(h.lastSnapshot?.muted, isFalse);
+      expect(rtc.lastMuted, isFalse);
+      expect(rtc.muteCalls, 2);
+    });
+
+    test('динамик: speakerOn идёт в RTC и в снимок', () async {
+      final h = _harness();
+      await h.service.startCall('bob');
+      final rtc = h.rtcs.single;
+
+      await h.service.setSpeakerphoneOn(true);
+      expect(h.lastSnapshot?.speakerOn, isTrue);
+      expect(rtc.lastSpeaker, isTrue);
+      expect(rtc.speakerCalls, 1);
+
+      await h.service.setSpeakerphoneOn(false);
+      expect(h.lastSnapshot?.speakerOn, isFalse);
+      expect(rtc.speakerCalls, 2);
+    });
+
+    test('вне звонка mute/speaker — no-op', () async {
+      final h = _harness();
+      await h.service.setMicrophoneMuted(true);
+      await h.service.setSpeakerphoneOn(true);
+
+      expect(h.service.muted, isFalse);
+      expect(h.service.speakerOn, isFalse);
+      expect(h.rtcs, isEmpty);
+    });
+
+    test('завершение звонка сбрасывает mute/speaker', () async {
+      final h = _harness();
+      await h.service.startCall('bob');
+      await h.service.setMicrophoneMuted(true);
+      await h.service.setSpeakerphoneOn(true);
+      await h.service.endCall();
+
+      expect(h.lastSnapshot?.state, CallState.ended);
+      expect(h.lastSnapshot?.muted, isFalse);
+      expect(h.lastSnapshot?.speakerOn, isFalse);
+    });
+
+    test('ошибка RTC при mute не роняет звонок', () async {
+      final h = _harness();
+      await h.service.startCall('bob');
+      h.rtcs.single.throwOnMute = true;
+
+      await h.service.setMicrophoneMuted(true);
+
+      expect(h.service.state, CallState.calling);
+      expect(h.lastSnapshot?.muted, isTrue);
     });
   });
 }

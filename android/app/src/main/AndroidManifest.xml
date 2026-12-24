@@ -13,6 +13,10 @@
          перестают приходить. Нужно для системного диалога
          ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+    <!-- Голосовые звонки (Модуль 4): захват микрофона и настройки аудио.
+         Без RECORD_AUDIO getUserMedia не откроет микрофон. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -52,6 +56,11 @@
             android:name=".TihoForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- Кнопки «Принять»/«Отклонить» уведомления о входящем звонке
+             (Модуль 4): только внутренние broadcast'ы PendingIntent'ов. -->
+        <receiver
+            android:name=".CallActionReceiver"
+            android:exported="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

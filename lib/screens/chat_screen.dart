@@ -22,6 +22,7 @@ import 'package:uuid/uuid.dart';
 import '../data/avatar_versions.dart';
 import '../data/database.dart';
 import '../providers/auth_provider.dart';
+import '../providers/call_provider.dart';
 import '../providers/data_providers.dart';
 import '../providers/server_config_provider.dart';
 import '../providers/link_preview_provider.dart';
@@ -1794,6 +1795,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
           ],
         ),
         actions: [
+          // Телефон — голосовой звонок 1:1 (WebRTC, docs/calls/06).
+          // Пока звонок уже идёт — кнопка неактивна (второй звонок не нужен).
+          if (opponentId != null)
+            IconButton(
+              icon: const Icon(Icons.call),
+              tooltip: 'Позвонить',
+              onPressed: ref.watch(callProvider).isActive
+                  ? null
+                  : () => ref.read(callProvider.notifier).startCall(opponentId),
+            ),
           // Щит — отпечаток ключа собеседника (E2E, TOFU). Только для 1:1.
           if (opponentId != null)
             IconButton(

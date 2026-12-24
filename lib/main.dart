@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'providers/auth_provider.dart';
 import 'providers/battery_optimization_provider.dart';
+import 'providers/call_provider.dart';
 import 'providers/font_scale_provider.dart';
 import 'providers/notifications_provider.dart';
 import 'providers/theme_provider.dart';
@@ -17,6 +18,7 @@ import 'screens/login_screen.dart';
 import 'screens/superseded_screen.dart';
 import 'services/battery_optimization.dart';
 import 'services/system_notifications.dart';
+import 'widgets/call_overlay.dart';
 import 'widgets/in_app_banner.dart';
 import 'window_state.dart';
 
@@ -27,9 +29,15 @@ void main() async {
   // Повторные вызовы безопасны (no-op).
   await LibSignal.init();
 
-  // Системные уведомления (macOS/Android): канал + обработчик нажатия.
+  // Системные уведомления (macOS/Android/Linux): канал + обработчик нажатия.
   // На Android здесь же забирается chatId холодного старта по тапу.
-  SystemNotifications.init(onTap: _openChatFromNotification);
+  // Для входящих звонков — свои колбэки: тап по уведомлению и кнопки
+  // «Принять»/«Отклонить» (Модуль 4).
+  SystemNotifications.init(
+    onTap: _openChatFromNotification,
+    onCallTap: _openCallFromNotification,
+    onCallAction: _handleCallNotificationAction,
+  );
   unawaited(SystemNotifications.requestPermission());
 
   final window = WindowManager.instance.getCurrent();
@@ -94,7 +102,11 @@ class MessengerApp extends ConsumerWidget {
             data: MediaQuery.of(
               context,
             ).copyWith(textScaler: TextScaler.linear(fontScale.factor)),
-            child: child ?? const SizedBox.shrink(),
+            // Экран звонка — поверх всех роутов (навигатор = child).
+            child: Stack(
+              fit: StackFit.expand,
+              children: [if (child != null) child, const CallOverlay()],
+            ),
           ),
         );
       },
@@ -192,6 +204,34 @@ void _openChatFromNotification(String chatId) {
   navigatorKey.currentState?.push(
     MaterialPageRoute<void>(builder: (_) => ChatScreen(chatId: chatId)),
   );
+}
+
+/// Тап по уведомлению о входящем звонке (Linux/Windows): показываем окно —
+/// экран звонка уже нарисован оверлеем `CallOverlay` поверх приложения.
+void _openCallFromNotification(String callId) {
+  final window = WindowManager.instance.getCurrent();
+  if (window != null) {
+    window.show();
+    window.focus();
+  }
+  _BannerOverlay.instance.show(null);
+}
+
+/// Кнопки «Принять»/«Отклонить» уведомления о звонке (Android/Linux).
+///
+/// [action] — `accept` или `reject`; [callId] сверяем с текущим звонком:
+/// уведомление могло остаться от прошлого звонка или он уже завершился.
+void _handleCallNotificationAction(String action, String callId) {
+  final context = navigatorKey.currentContext;
+  if (context == null) return;
+  final container = ProviderScope.containerOf(context, listen: false);
+  if (container.read(callProvider).callId != callId) return;
+  final notifier = container.read(callProvider.notifier);
+  if (action == 'accept') {
+    unawaited(notifier.acceptCall());
+  } else if (action == 'reject') {
+    unawaited(notifier.rejectCall());
+  }
 }
 
 class _Root extends ConsumerStatefulWidget {

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.drawable.Icon
 import android.os.Build
 import java.io.File
 
@@ -21,8 +22,18 @@ import java.io.File
 object TihoNotifications {
     const val MESSAGES_CHANNEL_ID = "tiho_notifications"
     const val SERVICE_CHANNEL_ID = "tiho_background"
+    const val CALLS_CHANNEL_ID = "tiho_calls"
     const val EXTRA_CHAT_ID = "chatId"
+    const val EXTRA_CALL_ID = "callId"
     const val SERVICE_NOTIFICATION_ID = 1002
+
+    // Действия кнопок уведомления о входящем звонке (BroadcastReceiver).
+    const val ACTION_CALL_ACCEPT = "com.example.messenger_client.CALL_ACCEPT"
+    const val ACTION_CALL_REJECT = "com.example.messenger_client.CALL_REJECT"
+
+    // Колбэк кнопок «Принять»/«Отклонить»: MainActivity вешает сюда отправку
+    // события в Dart (MethodChannel `tiho/notifications`, метод `callAction`).
+    var onCallAction: ((String, String) -> Unit)? = null
 
     // Регистрирует каналы уведомлений. Повторный вызов безопасен.
     fun ensureChannels(context: Context) {
@@ -37,6 +48,18 @@ object TihoNotifications {
                 NotificationManager.IMPORTANCE_HIGH,
             )
             channel.description = "Новые сообщения в мессенджере"
+            manager.createNotificationChannel(channel)
+        }
+
+        // Входящие звонки: высокий приоритет (звук/вибрация), чтобы
+        // уведомление с кнопками «Принять»/«Отклонить» было видно на экране.
+        if (manager.getNotificationChannel(CALLS_CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CALLS_CHANNEL_ID,
+                "Входящие звонки",
+                NotificationManager.IMPORTANCE_HIGH,
+            )
+            channel.description = "Входящие голосовые звонки"
             manager.createNotificationChannel(channel)
         }
 
@@ -109,6 +132,92 @@ object TihoNotifications {
         // заменяет старое уведомление, сообщения разных чатов не затирают
         // друг друга.
         manager.notify(chatId.hashCode(), notification)
+    }
+
+    // Показывает уведомление о входящем звонке с кнопками «Принять» /
+    // «Отклонить» (Модуль 4). Тап по уведомлению открывает приложение.
+    //
+    // Кнопки — PendingIntent.getBroadcast на CallActionReceiver: он отменяет
+    // уведомление и передаёт действие в Dart (MethodChannel `callAction`).
+    fun showCall(
+        context: Context,
+        callId: String,
+        peerName: String,
+        avatarPath: String? = null,
+    ) {
+        ensureChannels(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_CALL_ID, callId)
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPending = PendingIntent.getActivity(
+            context,
+            callId.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val acceptAction = Notification.Action.Builder(
+            Icon.createWithResource(context, android.R.drawable.ic_menu_call),
+            "Принять",
+            callActionPending(context, callId, ACTION_CALL_ACCEPT),
+        ).build()
+        val rejectAction = Notification.Action.Builder(
+            Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel),
+            "Отклонить",
+            callActionPending(context, callId, ACTION_CALL_REJECT),
+        ).build()
+
+        val largeIcon = loadAvatar(avatarPath) ?: loadAppIcon(context)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(context, CALLS_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(context)
+        }
+        if (largeIcon != null) builder.setLargeIcon(largeIcon)
+        val notification = builder
+            .setSmallIcon(android.R.drawable.ic_menu_call)
+            .setContentTitle("Входящий звонок")
+            .setContentText("$peerName звонит")
+            .setCategory(Notification.CATEGORY_CALL)
+            // Висит, пока звонок не примут/отклонят (свайпом не убрать).
+            .setOngoing(true)
+            .setContentIntent(contentPending)
+            .addAction(acceptAction)
+            .addAction(rejectAction)
+            .build()
+
+        // id — hash от callId: уведомления разных звонков не затирают друг
+        // друга, а повторный показ того же звонка подменяет уведомление.
+        manager.notify(callId.hashCode(), notification)
+    }
+
+    // Убирает уведомление о входящем звонке (принят/отклонён/завершён).
+    fun cancelCall(context: Context, callId: String) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(callId.hashCode())
+    }
+
+    // PendingIntent кнопки «Принять»/«Отклонить» уведомления о звонке.
+    private fun callActionPending(
+        context: Context,
+        callId: String,
+        action: String,
+    ): PendingIntent {
+        val intent = Intent(context, CallActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(EXTRA_CALL_ID, callId)
+        }
+        // requestCode включает действие: у «Принять» и «Отклонить» одного
+        // звонка разные PendingIntent (иначе перезаписали бы друг друга).
+        return PendingIntent.getBroadcast(
+            context,
+            (action + callId).hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     // Аватарка из файла кэша клиента (JPEG 512×512). null — пути нет,

@@ -16,7 +16,9 @@ import io.flutter.plugin.common.MethodChannel
 
 // MainActivity + три MethodChannel:
 // - tiho/notifications: requestPermission, show, getInitialChatId,
-//   notificationTap (тап по уведомлению при уже запущенном приложении);
+//   notificationTap (тап по уведомлению при уже запущенном приложении),
+//   showCall/cancelCall (уведомление о входящем звонке) и callAction
+//   (кнопки «Принять»/«Отклонить» из CallActionReceiver);
 // - tiho/background: start/stop foreground service (держит сокет в фоне);
 // - tiho/battery: статус оптимизации батареи, системный диалог её отключения
 //   и OEM-страница «Автозапуск» (без этого HyperOS/MIUI морозят FGS в фоне).
@@ -35,6 +37,13 @@ class MainActivity : FlutterActivity() {
         // extra chatId. Отдадим его Dart-стороне через getInitialChatId.
         initialChatId = intent?.getStringExtra(TihoNotifications.EXTRA_CHAT_ID)
         TihoNotifications.ensureChannels(this)
+    }
+
+    override fun onDestroy() {
+        // Колбэк кнопок уведомления о звонке ссылается на эту activity:
+        // при пересоздании его переустановит новый configureFlutterEngine.
+        TihoNotifications.onCallAction = null
+        super.onDestroy()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -72,8 +81,44 @@ class MainActivity : FlutterActivity() {
                         initialChatId = null
                         result.success(id)
                     }
+                    "showCall" -> {
+                        // Входящий звонок (Модуль 4): уведомление с кнопками.
+                        val callId = call.argument<String>("callId") ?: ""
+                        val peerName = call.argument<String>("peerName") ?: ""
+                        val avatarPath = call.argument<String>("avatarPath")
+                        if (callId.isEmpty()) {
+                            result.error("bad_args", "callId is required", null)
+                        } else {
+                            TihoNotifications.showCall(
+                                this@MainActivity,
+                                callId,
+                                peerName,
+                                avatarPath,
+                            )
+                            result.success(null)
+                        }
+                    }
+                    "cancelCall" -> {
+                        // Звонок принят/отклонён/завершён — убираем уведомление.
+                        val callId = call.argument<String>("callId") ?: ""
+                        if (callId.isNotEmpty()) {
+                            TihoNotifications.cancelCall(this@MainActivity, callId)
+                        }
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
+            }
+        }
+
+        // Кнопки «Принять»/«Отклонить» уведомления о звонке приходят из
+        // CallActionReceiver — передаём действие в Dart (callAction).
+        TihoNotifications.onCallAction = { action, callId ->
+            runOnUiThread {
+                notificationsChannel?.invokeMethod(
+                    "callAction",
+                    mapOf("action" to action, "callId" to callId),
+                )
             }
         }
 
