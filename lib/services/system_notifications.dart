@@ -508,6 +508,34 @@ class SystemNotifications {
     }
   }
 
+  /// Включает датчик приближения (Android): пока звонок соединён и телефон у
+  /// уха, экран гаснет (`PROXIMITY_SCREEN_OFF_WAKE_LOCK`, см.
+  /// `TihoProximityLock.kt`). Нативная сторона сама не держит wakelock, если
+  /// включена громкая связь или разговор идёт в наушники/Bluetooth.
+  ///
+  /// Вызывать при входе в `connected` и при выключении громкой связи; при
+  /// `ended`/`dispose` и включении громкой связи — [disableProximityLock].
+  /// На других платформах — no-op.
+  static Future<void> enableProximityLock() async {
+    if (!isAndroid) return;
+    try {
+      await _callChannel.invokeMethod<void>('enableProximityLock');
+    } catch (e) {
+      debugPrint('SystemNotifications enableProximityLock error: $e');
+    }
+  }
+
+  /// Отпускает датчик приближения (Android): громкая связь, звонок завершён,
+  /// dispose. Идемпотентно; на других платформах — no-op.
+  static Future<void> disableProximityLock() async {
+    if (!isAndroid) return;
+    try {
+      await _callChannel.invokeMethod<void>('disableProximityLock');
+    } catch (e) {
+      debugPrint('SystemNotifications disableProximityLock error: $e');
+    }
+  }
+
   /// «Закрепляет» аудио-менеджер flutter_webrtc за текущим звонком (Android).
   ///
   /// Плагин держит один статический `AudioSwitchManager.instance` на процесс:

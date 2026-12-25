@@ -27,6 +27,8 @@ import io.flutter.plugin.common.MethodChannel
 //   AudioSwitchManager.stop() при быстром перезвоне); requestCallPermissions —
 //   RECORD_AUDIO + BLUETOOTH_CONNECT до getUserMedia; startCallSound/
 //   stopCallSound — гудок исходящего и рингтон входящего (TihoCallSounds);
+//   enableProximityLock/disableProximityLock — датчик приближения (экран гаснет
+//   у уха, см. TihoProximityLock);
 // - tiho/battery: статус оптимизации батареи, системный диалог её отключения
 //   и OEM-страница «Автозапуск» (без этого HyperOS/MIUI морозят FGS в фоне).
 class MainActivity : FlutterActivity() {
@@ -210,6 +212,18 @@ class MainActivity : FlutterActivity() {
                 }
                 "stopCallSound" -> {
                     TihoCallSounds.stop()
+                    result.success(null)
+                }
+                // Датчик приближения во время разговора: экран гаснет у уха
+                // (PROXIMITY_SCREEN_OFF_WAKE_LOCK, см. TihoProximityLock).
+                // Держим только в connected и не на громкой связи; при
+                // наушниках/Bluetooth нативная сторона wakelock не берёт.
+                "enableProximityLock" -> {
+                    TihoProximityLock.enable(this)
+                    result.success(null)
+                }
+                "disableProximityLock" -> {
+                    TihoProximityLock.disable()
                     result.success(null)
                 }
                 else -> result.notImplemented()

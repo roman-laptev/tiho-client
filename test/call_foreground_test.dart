@@ -69,7 +69,9 @@ List<MethodCall> _mockCallChannel() {
 
 /// Перехватывает вызовы канала уведомлений `tiho/notifications`.
 /// [initialCallAction] — ответ на getInitialCallAction (кнопка «Принять»).
-List<MethodCall> _mockNotificationsChannel({Map<String, Object>? initialCallAction}) {
+List<MethodCall> _mockNotificationsChannel({
+  Map<String, Object>? initialCallAction,
+}) {
   final calls = <MethodCall>[];
   const channel = MethodChannel('tiho/notifications');
   final messenger =
@@ -112,25 +114,28 @@ void main() {
   );
 
   group('CallNotifier: FGS активного звонка (Android)', () {
-    test('вход в connected поднимает FGS с callId и именем собеседника', () async {
-      usePlatform(TargetPlatform.android);
-      final calls = _mockCallChannel();
-      final c = _container(profiles: {'alice': profile('alice', 'Алиса')});
-      // Stream.value асинхронен — подписываемся и ждём, чтобы имя было готово.
-      c.listen(profilesProvider, (_, __) {});
-      await _settle();
+    test(
+      'вход в connected поднимает FGS с callId и именем собеседника',
+      () async {
+        usePlatform(TargetPlatform.android);
+        final calls = _mockCallChannel();
+        final c = _container(profiles: {'alice': profile('alice', 'Алиса')});
+        // Stream.value асинхронен — подписываемся и ждём, чтобы имя было готово.
+        c.listen(profilesProvider, (_, __) {});
+        await _settle();
 
-      final n = c.read(callProvider.notifier);
-      n.debugEmitSnapshot(_snap(CallState.calling));
-      n.debugEmitSnapshot(_snap(CallState.connected));
-      await _settle();
+        final n = c.read(callProvider.notifier);
+        n.debugEmitSnapshot(_snap(CallState.calling));
+        n.debugEmitSnapshot(_snap(CallState.connected));
+        await _settle();
 
-      final start = calls.where((m) => m.method == 'startCallForeground');
-      expect(start, hasLength(1));
-      final args = Map<String, dynamic>.from(start.single.arguments as Map);
-      expect(args['callId'], 'c-1');
-      expect(args['peerName'], 'Алиса');
-    });
+        final start = calls.where((m) => m.method == 'startCallForeground');
+        expect(start, hasLength(1));
+        final args = Map<String, dynamic>.from(start.single.arguments as Map);
+        expect(args['callId'], 'c-1');
+        expect(args['peerName'], 'Алиса');
+      },
+    );
 
     test('завершение звонка (connected → ended) опускает FGS', () async {
       usePlatform(TargetPlatform.android);
@@ -143,35 +148,42 @@ void main() {
       n.debugEmitSnapshot(_snap(CallState.ended));
       await _settle();
 
-      expect(calls.map((m) => m.method), ['startCallForeground', 'stopCallForeground']);
-    });
-
-    test('повторный снимок connected (тот же callId) не перезапускает FGS',
-        () async {
-      usePlatform(TargetPlatform.android);
-      final calls = _mockCallChannel();
-      final c = _container();
-
-      final n = c.read(callProvider.notifier);
-      n.debugEmitSnapshot(_snap(CallState.connected));
-      n.debugEmitSnapshot(_snap(CallState.connected, callId: 'c-1'));
-      // Смена muted/speaker — тоже connected, FGS не трогаем.
-      n.debugEmitSnapshot(
-        const CallSnapshot(
-          state: CallState.connected,
-          callId: 'c-1',
-          peerId: 'alice',
-          muted: true,
-          speakerOn: true,
-        ),
-      );
-      await _settle();
-
+      // Только методы FGS: рядом идут вызовы датчика приближения (отдельная
+      // группа тестов в call_proximity_test.dart).
       expect(
-        calls.where((m) => m.method == 'startCallForeground'),
-        hasLength(1),
+        calls.map((m) => m.method).where((m) => m.endsWith('CallForeground')),
+        ['startCallForeground', 'stopCallForeground'],
       );
     });
+
+    test(
+      'повторный снимок connected (тот же callId) не перезапускает FGS',
+      () async {
+        usePlatform(TargetPlatform.android);
+        final calls = _mockCallChannel();
+        final c = _container();
+
+        final n = c.read(callProvider.notifier);
+        n.debugEmitSnapshot(_snap(CallState.connected));
+        n.debugEmitSnapshot(_snap(CallState.connected, callId: 'c-1'));
+        // Смена muted/speaker — тоже connected, FGS не трогаем.
+        n.debugEmitSnapshot(
+          const CallSnapshot(
+            state: CallState.connected,
+            callId: 'c-1',
+            peerId: 'alice',
+            muted: true,
+            speakerOn: true,
+          ),
+        );
+        await _settle();
+
+        expect(
+          calls.where((m) => m.method == 'startCallForeground'),
+          hasLength(1),
+        );
+      },
+    );
 
     test('Linux: FGS звонка не вызывается (канал tiho/call молчит)', () async {
       usePlatform(TargetPlatform.linux);
@@ -197,7 +209,7 @@ void main() {
       await _settle();
 
       expect(
-        calls.map((m) => m.method),
+        calls.map((m) => m.method).where((m) => m.endsWith('CallForeground')),
         ['startCallForeground', 'stopCallForeground'],
       );
     });
@@ -244,21 +256,23 @@ void main() {
   });
 
   group('Android: кнопки уведомления о звонке', () {
-    test('getInitialCallAction (холодный старт по «Принять») → onCallAction',
-        () async {
-      usePlatform(TargetPlatform.android);
-      _mockNotificationsChannel(
-        initialCallAction: {'action': 'accept', 'callId': 'c-9'},
-      );
-      final actions = <String>[];
-      SystemNotifications.init(
-        onTap: (_) {},
-        onCallAction: (action, callId) => actions.add('$action:$callId'),
-      );
-      await _settle();
+    test(
+      'getInitialCallAction (холодный старт по «Принять») → onCallAction',
+      () async {
+        usePlatform(TargetPlatform.android);
+        _mockNotificationsChannel(
+          initialCallAction: {'action': 'accept', 'callId': 'c-9'},
+        );
+        final actions = <String>[];
+        SystemNotifications.init(
+          onTap: (_) {},
+          onCallAction: (action, callId) => actions.add('$action:$callId'),
+        );
+        await _settle();
 
-      expect(actions, ['accept:c-9']);
-    });
+        expect(actions, ['accept:c-9']);
+      },
+    );
 
     test('getInitialCallAction пустой — onCallAction не вызывается', () async {
       usePlatform(TargetPlatform.android);
@@ -273,29 +287,31 @@ void main() {
       expect(actions, isEmpty);
     });
 
-    test('callAction «hangup» из канала (кнопка «Завершить») → onCallAction',
-        () async {
-      usePlatform(TargetPlatform.android);
-      _mockNotificationsChannel();
-      final actions = <String>[];
-      SystemNotifications.init(
-        onTap: (_) {},
-        onCallAction: (action, callId) => actions.add('$action:$callId'),
-      );
+    test(
+      'callAction «hangup» из канала (кнопка «Завершить») → onCallAction',
+      () async {
+        usePlatform(TargetPlatform.android);
+        _mockNotificationsChannel();
+        final actions = <String>[];
+        SystemNotifications.init(
+          onTap: (_) {},
+          onCallAction: (action, callId) => actions.add('$action:$callId'),
+        );
 
-      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .handlePlatformMessage(
-            'tiho/notifications',
-            const StandardMethodCodec().encodeMethodCall(
-              const MethodCall('callAction', <String, String>{
-                'action': 'hangup',
-                'callId': 'c-3',
-              }),
-            ),
-            (_) {},
-          );
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage(
+              'tiho/notifications',
+              const StandardMethodCodec().encodeMethodCall(
+                const MethodCall('callAction', <String, String>{
+                  'action': 'hangup',
+                  'callId': 'c-3',
+                }),
+              ),
+              (_) {},
+            );
 
-      expect(actions, ['hangup:c-3']);
-    });
+        expect(actions, ['hangup:c-3']);
+      },
+    );
   });
 }

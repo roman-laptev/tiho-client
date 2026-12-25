@@ -96,6 +96,10 @@ class CallNotifier extends Notifier<CallSnapshot> {
   /// нужен).
   CallSoundPlayer? _soundPlayer;
 
+  /// Android: держим ли сейчас датчик приближения (экран гаснет у уха) —
+  /// дедупликация вызовов канала `tiho/call`.
+  bool _proximityLock = false;
+
   @override
   CallSnapshot build() {
     final ws = ref.read(wsClientProvider);
@@ -120,6 +124,10 @@ class CallNotifier extends Notifier<CallSnapshot> {
       // Провайдер умирает (выход из аккаунта и т.п.) — активного звонка быть
       // не может, foreground service звонка тоже не нужен.
       unawaited(SystemNotifications.stopCallForeground());
+      // Датчик приближения тоже отпускаем (на случай, если снимок `ended` не
+      // успел прийти).
+      _proximityLock = false;
+      unawaited(SystemNotifications.disableProximityLock());
       final player = _soundPlayer;
       _soundPlayer = null;
       _sound = null;
@@ -157,6 +165,9 @@ class CallNotifier extends Notifier<CallSnapshot> {
     _syncCallSound(snap);
     // Активный звонок: FGS типа microphone, пока идёт разговор.
     _syncCallForeground(prev, snap);
+    // Датчик приближения: экран гаснет у уха, пока идёт разговор с телефона
+    // (не на громкой связи).
+    _syncProximityLock(snap);
     if (snap.state == CallState.ringing && snap.incoming) {
       // Уведомление — только когда приложение не на переднем плане
       // (в приложении экран звонка и так виден поверх всех экранов).
@@ -213,6 +224,27 @@ class CallNotifier extends Notifier<CallSnapshot> {
       callId: callId,
       peerName: name,
     );
+  }
+
+  /// Android: датчик приближения (`PROXIMITY_SCREEN_OFF_WAKE_LOCK`) держим,
+  /// только пока идёт набор (`calling`) или звонок соединён (`connected`) и не
+  /// включена громкая связь. Телефон у уха — экран гаснет; убрали от уха —
+  /// возвращается. Во входящем (`ringing`) датчик НЕ берём: экран должен
+  /// оставаться активным, чтобы было видно, кто звонит, и можно было нажать
+  /// «Принять»/«Отклонить». Наушники/Bluetooth нативная сторона проверяет сама
+  /// (`TihoProximityLock`), поэтому здесь достаточно состояния снимка.
+  void _syncProximityLock(CallSnapshot snap) {
+    if (!SystemNotifications.isAndroid) return;
+    final active =
+        snap.state == CallState.calling || snap.state == CallState.connected;
+    final want = active && !snap.speakerOn;
+    if (want == _proximityLock) return;
+    _proximityLock = want;
+    if (want) {
+      unawaited(SystemNotifications.enableProximityLock());
+    } else {
+      unawaited(SystemNotifications.disableProximityLock());
+    }
   }
 
   /// Звук по состоянию звонка: `calling` → гудок, `ringing` → рингтон,

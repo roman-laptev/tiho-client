@@ -31,6 +31,10 @@
          FOREGROUND_SERVICE_MICROPHONE. Тип phoneCall не берём: он требует
          роли системной звонилки (MANAGE_OWN_CALLS). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <!-- Датчик приближения (Модуль 5): PROXIMITY_SCREEN_OFF_WAKE_LOCK гасит
+         экран, пока телефон у уха во время разговора (см. TihoProximityLock).
+         Разрешение установочное, рантайм-запроса не требует. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />

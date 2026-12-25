@@ -49,6 +49,10 @@ class TihoCallService : Service() {
     override fun onDestroy() {
         @Suppress("DEPRECATION")
         stopForeground(true)
+        // Страховка: активного звонка больше нет — датчик приближения
+        // (PROXIMITY_SCREEN_OFF_WAKE_LOCK) отпускаем, даже если Dart не успел
+        // вызвать disableProximityLock.
+        TihoProximityLock.disable()
         super.onDestroy()
     }
 
