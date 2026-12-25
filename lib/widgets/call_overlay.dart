@@ -142,7 +142,11 @@ class _CallFrameState extends State<_CallFrame> {
         );
       case CallState.connected:
         return Positioned.fill(
-          child: _CallBackdrop(child: _ActiveCallView(snapshot: s)),
+          child: _CallBackdrop(
+            // Путь медиа (P2P/Relay) известен только в соединённом звонке.
+            connectionPath: s.connectionPath,
+            child: _ActiveCallView(snapshot: s),
+          ),
         );
     }
   }
@@ -150,9 +154,12 @@ class _CallFrameState extends State<_CallFrame> {
 
 /// Тёмный фон экрана звонка (не зависит от светлой/тёмной темы приложения).
 class _CallBackdrop extends StatelessWidget {
-  const _CallBackdrop({required this.child});
+  const _CallBackdrop({required this.child, this.connectionPath});
 
   final Widget child;
+
+  /// Путь медиа звонка (P2P/Relay) — показывается в углу, когда известен.
+  final CallConnectionPath? connectionPath;
 
   @override
   Widget build(BuildContext context) {
@@ -167,15 +174,57 @@ class _CallBackdrop extends StatelessWidget {
           ),
         ),
         child: SafeArea(
-          // Прокрутка — страховка от переполнения при крупном шрифте.
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-              child: child,
-            ),
+          child: Stack(
+            children: [
+              // Прокрутка — страховка от переполнения при крупном шрифте.
+              Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 16,
+                  ),
+                  child: child,
+                ),
+              ),
+              // Путь медиа — мелко в правом нижнем углу (не мешает кнопкам).
+              if (connectionPath != null)
+                Positioned(
+                  right: 12,
+                  bottom: 8,
+                  child: _ConnectionPathBadge(path: connectionPath!),
+                ),
+            ],
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Бейдж пути медиа в углу экрана звонка: иконка + `P2P (srflx↔srflx)` или
+/// `Relay (relay↔srflx)`. Relay — трафик идёт через TURN-релей.
+class _ConnectionPathBadge extends StatelessWidget {
+  const _ConnectionPathBadge({required this.path});
+
+  final CallConnectionPath path;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      key: const Key('call-connection-path'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          path.isRelay ? Icons.cloud_queue : Icons.swap_horiz,
+          size: 14,
+          color: Colors.white38,
+        ),
+        const SizedBox(width: 4),
+        Text(
+          path.label,
+          style: const TextStyle(fontSize: 11, color: Colors.white38),
+        ),
+      ],
     );
   }
 }

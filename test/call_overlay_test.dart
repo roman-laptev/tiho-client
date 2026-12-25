@@ -54,6 +54,7 @@ CallSnapshot _snap(
   DateTime? connectedAt,
   bool muted = false,
   bool speakerOn = false,
+  CallConnectionPath? connectionPath,
 }) => CallSnapshot(
   state: state,
   callId: callId,
@@ -63,6 +64,7 @@ CallSnapshot _snap(
   connectedAt: connectedAt,
   muted: muted,
   speakerOn: speakerOn,
+  connectionPath: connectionPath,
 );
 
 /// Приложение так, как его собирает `main.dart`: оверлей в `builder`
@@ -210,6 +212,52 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('путь медиа P2P — подпись в углу экрана звонка', (tester) async {
+    final n = _FakeCallNotifier(
+      _snap(
+        CallState.connected,
+        connectedAt: DateTime.now(),
+        connectionPath: const CallConnectionPath(
+          localType: 'srflx',
+          remoteType: 'srflx',
+        ),
+      ),
+    );
+    await tester.pumpWidget(_app(n));
+
+    expect(find.byKey(const Key('call-connection-path')), findsOneWidget);
+    expect(find.text('P2P (srflx↔srflx)'), findsOneWidget);
+    expect(find.byIcon(Icons.swap_horiz), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('путь медиа Relay — текст и иконка релея; без пути бейджа нет', (
+    tester,
+  ) async {
+    final n = _FakeCallNotifier(
+      _snap(
+        CallState.connected,
+        connectedAt: DateTime.now(),
+        connectionPath: const CallConnectionPath(
+          localType: 'relay',
+          remoteType: 'srflx',
+        ),
+      ),
+    );
+    await tester.pumpWidget(_app(n));
+
+    expect(find.text('Relay (relay↔srflx)'), findsOneWidget);
+    expect(find.byIcon(Icons.cloud_queue), findsOneWidget);
+
+    // Путь ещё не определён — бейдж не показываем.
+    n.update(_snap(CallState.connected, connectedAt: DateTime.now()));
+    await tester.pump();
+    expect(find.byKey(const Key('call-connection-path')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('ended: плашка с причиной и скрытие через 1.5 с', (tester) async {
     final n = _FakeCallNotifier(

@@ -30,6 +30,11 @@ const int kDefaultTurnPort = 3478;
 /// (диагностика «идёт ли звук» — см. `CallService.onStats`).
 const Duration kCallStatsInterval = Duration(seconds: 2);
 
+/// Задержка определения пути медиа (P2P/Relay) после входа в `connected`:
+/// ICE-пара выбирается не мгновенно, поэтому первый `getStats()` делаем
+/// чуть позже (диапазон 300–500 мс, см. `CallService.connectionPathDelay`).
+const Duration kConnectionPathDelay = Duration(milliseconds: 400);
+
 /// Состояния звонка.
 ///
 /// `idle → calling → ringing → connected → ended`:
@@ -75,6 +80,7 @@ class CallSnapshot {
     this.connectedAt,
     this.muted = false,
     this.speakerOn = false,
+    this.connectionPath,
   });
 
   /// Нет звонка.
@@ -104,6 +110,10 @@ class CallSnapshot {
   /// Включена громкая связь (только Android/iOS).
   final bool speakerOn;
 
+  /// Путь медиа звонка (P2P или через TURN-релей) — определяется по
+  /// `getStats()` после входа в `connected`; null — ещё неизвестен.
+  final CallConnectionPath? connectionPath;
+
   /// Звонок идёт (идёт вызов, звенит или уже соединён).
   bool get isActive =>
       state == CallState.calling ||
@@ -120,7 +130,8 @@ class CallSnapshot {
       other.endReason == endReason &&
       other.connectedAt == connectedAt &&
       other.muted == muted &&
-      other.speakerOn == speakerOn;
+      other.speakerOn == speakerOn &&
+      other.connectionPath == connectionPath;
 
   @override
   int get hashCode => Object.hash(
@@ -132,13 +143,14 @@ class CallSnapshot {
     connectedAt,
     muted,
     speakerOn,
+    connectionPath,
   );
 
   @override
   String toString() =>
       'CallSnapshot($state, call=$callId, peer=$peerId, '
       'incoming=$incoming, reason=$endReason, muted=$muted, '
-      'speaker=$speakerOn)';
+      'speaker=$speakerOn, path=${connectionPath?.label})';
 }
 
 /// Конфигурация RTCPeerConnection из URL, присланных сервером в
@@ -345,6 +357,91 @@ num? _num(Object? v) {
   return null;
 }
 
+/// Путь медиа активного звонка по выбранной паре ICE-кандидатов: напрямую
+/// (P2P) или через TURN-релей (`relay` хотя бы с одной стороны).
+class CallConnectionPath {
+  const CallConnectionPath({required this.localType, required this.remoteType});
+
+  /// Тип локального кандидата выбранной пары: `host`, `srflx`, `prflx`, `relay`.
+  final String localType;
+
+  /// Тип удалённого кандидата выбранной пары.
+  final String remoteType;
+
+  /// Трафик идёт через TURN-релей (хотя бы один конец — `relay`).
+  bool get isRelay => localType == 'relay' || remoteType == 'relay';
+
+  /// Соединение напрямую (ни одного `relay`).
+  bool get isP2P => !isRelay;
+
+  /// Короткая метка для UI/иконки: `P2P` или `Relay`.
+  String get kind => isRelay ? 'Relay' : 'P2P';
+
+  /// Строка для лога и UI: `P2P (srflx↔srflx)`, `Relay (relay↔srflx)`.
+  String get label => '$kind ($localType↔$remoteType)';
+
+  @override
+  bool operator ==(Object other) =>
+      other is CallConnectionPath &&
+      other.localType == localType &&
+      other.remoteType == remoteType;
+
+  @override
+  int get hashCode => Object.hash(localType, remoteType);
+
+  @override
+  String toString() => 'CallConnectionPath($label)';
+}
+
+/// Разбор `getStats()` в [CallConnectionPath] — путь медиа (P2P или Relay).
+///
+/// Берём именно ВЫБРАННУЮ пару (`selected == true`): невыбранные пары тоже
+/// бывают `succeeded`/`nominated`, но трафик через них не идёт. Если
+/// платформа `selected` не отдаёт (libwebrtc), фолбэк — пара со
+/// `state == 'succeeded'` и известным `currentRoundTripTime` (RTT считается
+/// только по рабочей паре). По `localCandidateId`/`remoteCandidateId` ищем
+/// типы кандидатов (`host`/`srflx`/`prflx`/`relay`).
+/// null — выбранной пары ещё нет или типы кандидатов не пришли.
+CallConnectionPath? parseConnectionPath(Iterable<webrtc.StatsReport> reports) {
+  // Типы кандидатов: в libwebrtc — local-candidate/remote-candidate,
+  // в браузерном API — candidate.
+  final candidateTypes = <String, String>{};
+  final pairs = <Map<dynamic, dynamic>>[];
+  for (final r in reports) {
+    if (r.type == 'candidate' ||
+        r.type == 'local-candidate' ||
+        r.type == 'remote-candidate') {
+      final t = r.values['candidateType'];
+      if (t is String) candidateTypes[r.id] = t;
+    } else if (r.type == 'candidate-pair') {
+      pairs.add(r.values);
+    }
+  }
+
+  CallConnectionPath? fromPair(Map<dynamic, dynamic> v) {
+    final local = candidateTypes[v['localCandidateId']];
+    final remote = candidateTypes[v['remoteCandidateId']];
+    if (local == null || remote == null) return null;
+    return CallConnectionPath(localType: local, remoteType: remote);
+  }
+
+  // 1. Явно выбранная пара — только она несёт медиа.
+  for (final v in pairs) {
+    if (v['selected'] == true) {
+      final path = fromPair(v);
+      if (path != null) return path;
+    }
+  }
+  // 2. Фолбэк для платформ без флага `selected`: succeeded + есть RTT.
+  for (final v in pairs) {
+    if (v['state'] == 'succeeded' && v['currentRoundTripTime'] != null) {
+      final path = fromPair(v);
+      if (path != null) return path;
+    }
+  }
+  return null;
+}
+
 /// Фасад над WebRTC (RTCPeerConnection + микрофон).
 ///
 /// Реализация по умолчанию — [FlutterCallRtc] поверх flutter_webrtc; в
@@ -395,6 +492,11 @@ abstract class CallRtc {
   /// (`CallService.onStats`). null — соединения нет или платформа
   /// статистику не отдала; ошибки платформы наружу не выпускаем.
   Future<CallAudioStats?> audioStats();
+
+  /// Путь медиа (`getStats()`) — напрямую (P2P) или через TURN-релей.
+  /// null — соединения нет, выбранной пары ещё нет или платформа
+  /// статистику не отдала; ошибки платформы наружу не выпускаем.
+  Future<CallConnectionPath?> connectionPath();
 }
 
 /// Реализация [CallRtc] поверх flutter_webrtc.
@@ -567,6 +669,19 @@ class FlutterCallRtc implements CallRtc {
   }
 
   @override
+  Future<CallConnectionPath?> connectionPath() async {
+    final pc = _pc;
+    if (pc == null) return null;
+    try {
+      final reports = await pc.getStats();
+      return parseConnectionPath(reports);
+    } catch (_) {
+      // Платформа не умеет getStats — путь медиа просто неизвестен.
+      return null;
+    }
+  }
+
+  @override
   Future<void> setMicrophoneMuted(bool muted) async {
     // Трек: `enabled=false` прекращает отправку голоса на всех платформах
     // (включая Linux, где микшер устройства плагин не умеет глушить).
@@ -669,6 +784,7 @@ class CallService {
     this.timeout = kCallTimeout,
     this.connectTimeout = kCallConnectTimeout,
     this.statsInterval = kCallStatsInterval,
+    this.connectionPathDelay = kConnectionPathDelay,
     this.onStats,
   }) : _send = send,
        _createRtc = createRtc,
@@ -682,6 +798,9 @@ class CallService {
 
   /// Интервал опроса статистики звука (`getStats()`) в соединённом звонке.
   final Duration statsInterval;
+
+  /// Задержка определения пути медиа (P2P/Relay) после входа в `connected`.
+  final Duration connectionPathDelay;
 
   /// Колбэк диагностики звука: строка `[call][stats] ...` раз в
   /// [statsInterval], пока звонок в `connected`. Задаётся только в
@@ -704,6 +823,10 @@ class CallService {
   bool _muted = false;
   bool _speakerOn = false;
 
+  /// Путь медиа (P2P/Relay) активного звонка; null — ещё не определён
+  /// (или звонка нет).
+  CallConnectionPath? _connectionPath;
+
   /// SDP входящего offer — до принятия соединение и микрофон не поднимаем.
   String? _pendingOfferSdp;
 
@@ -715,6 +838,9 @@ class CallService {
   /// Таймер опроса статистики звука (только в `connected` и только когда
   /// задан [onStats]).
   Timer? _statsTimer;
+
+  /// Таймер однократного определения пути медиа после входа в `connected`.
+  Timer? _pathTimer;
 
   /// Удалённое описание установлено — можно применять ICE-кандидаты.
   bool _remoteDescriptionSet = false;
@@ -743,6 +869,9 @@ class CallService {
   bool get muted => _muted;
   bool get speakerOn => _speakerOn;
 
+  /// Путь медиа активного звонка (P2P/Relay); null — ещё не определён.
+  CallConnectionPath? get connectionPath => _connectionPath;
+
   /// Текущий снимок состояния (для UI/провайдера).
   CallSnapshot get snapshot => CallSnapshot(
     state: _state,
@@ -753,6 +882,7 @@ class CallService {
     connectedAt: _connectedAt,
     muted: _muted,
     speakerOn: _speakerOn,
+    connectionPath: _connectionPath,
   );
 
   /// Звонок идёт: вызов, входящий ringing или уже соединён.
@@ -967,6 +1097,7 @@ class CallService {
     _connectedAt = null;
     _muted = false;
     _speakerOn = false;
+    _connectionPath = null;
     _pendingOfferSdp = null;
     onChanged = null;
   }
@@ -989,6 +1120,7 @@ class CallService {
     _connectedAt = null;
     _muted = false;
     _speakerOn = false;
+    _connectionPath = null;
     _pendingOfferSdp = null;
     _remoteDescriptionSet = false;
     _canSendIce = false;
@@ -1070,6 +1202,9 @@ class CallService {
       if (rtc != null) unawaited(rtc.pinAudio());
       // Диагностика звука: опрос getStats(), пока звонок соединён.
       _armStats();
+      // Путь медиа (P2P/Relay): ICE-пара выбирается не мгновенно — спросим
+      // getStats() с задержкой и покажем/залогируем результат.
+      _armConnectionPath();
       return;
     }
     // failed/closed — соединения больше нет, звонок завершаем.
@@ -1115,6 +1250,54 @@ class CallService {
     _connectTimer = null;
     _statsTimer?.cancel();
     _statsTimer = null;
+    _pathTimer?.cancel();
+    _pathTimer = null;
+  }
+
+  /// Путь медиа активного звонка (`getStats()`): напрямую (P2P) или через
+  /// TURN-релей. Строка вида `P2P (srflx↔srflx)` / `Relay (relay↔srflx)`;
+  /// null — звонок не соединён, выбранной пары ещё нет или платформа
+  /// статистику не отдала. Найденный путь попадает в снимок (`CallSnapshot`).
+  Future<String?> getConnectionPath() async =>
+      (await _probeConnectionPath())?.label;
+
+  /// Через [connectionPathDelay] после входа в `connected` — определить путь
+  /// медиа (ICE-пара выбирается не мгновенно) и записать его в лог.
+  void _armConnectionPath() {
+    _pathTimer?.cancel();
+    _pathTimer = Timer(connectionPathDelay, () {
+      _pathTimer = null;
+      unawaited(_logConnectionPath());
+    });
+  }
+
+  /// Опрос `getStats()` за путём медиа; результат — в снимок и в лог [onStats].
+  Future<void> _logConnectionPath() async {
+    final path = await _probeConnectionPath();
+    final log = onStats;
+    if (log == null) return;
+    log('[call][path] call=$_callId ${path?.label ?? 'неизвестно'}');
+  }
+
+  /// Один опрос пути медиа. null — нет соединения/данных или ошибка
+  /// платформы (звонок при этом не роняем).
+  Future<CallConnectionPath?> _probeConnectionPath() async {
+    final rtc = _rtc;
+    if (rtc == null || _state != CallState.connected) return null;
+    CallConnectionPath? path;
+    try {
+      path = await rtc.connectionPath();
+    } catch (_) {
+      path = null;
+    }
+    // Пока ждали getStats(), звонок мог завершиться (или начаться новый) —
+    // тогда результат уже не актуален и снимок не трогаем.
+    if (_state != CallState.connected || !identical(rtc, _rtc)) return path;
+    if (path != _connectionPath) {
+      _connectionPath = path;
+      _emit();
+    }
+    return path;
   }
 
   /// Запуск опроса статистики звука (только в `connected` и только в
@@ -1164,6 +1347,8 @@ class CallService {
     // Микрофон/динамик — в исходное состояние (поток уже закрыт).
     _muted = false;
     _speakerOn = false;
+    // Путь медиа относился к завершённому соединению.
+    _connectionPath = null;
     _set(CallState.ended, reason: reason);
   }
 

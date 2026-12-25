@@ -115,6 +115,22 @@ class _FakeRtc implements CallRtc {
     return stats;
   }
 
+  /// Что вернёт [connectionPath] (null — «путь ещё не определён»).
+  CallConnectionPath? path;
+
+  /// Сколько раз спрашивали путь медиа.
+  int pathPolls = 0;
+
+  /// Эмулировать ошибку платформы при определении пути медиа.
+  bool throwOnPath = false;
+
+  @override
+  Future<CallConnectionPath?> connectionPath() async {
+    pathPolls++;
+    if (throwOnPath) throw StateError('path failed');
+    return path;
+  }
+
   /// Событие платформы: собран локальный ICE-кандидат.
   void emitLocalIce(String candidate) => onIceCandidate?.call(<String, dynamic>{
     'candidate': candidate,
@@ -145,6 +161,7 @@ _Harness _harness({
   Duration connectTimeout = const Duration(seconds: 30),
   bool emitIceOnLocalDescription = false,
   Duration statsInterval = const Duration(milliseconds: 10),
+  Duration connectionPathDelay = const Duration(milliseconds: 10),
   void Function(String line)? onStats,
 }) {
   final h = _Harness();
@@ -168,6 +185,7 @@ _Harness _harness({
     timeout: timeout,
     connectTimeout: connectTimeout,
     statsInterval: statsInterval,
+    connectionPathDelay: connectionPathDelay,
     onStats: onStats,
   );
   h.service.onChanged = (snap) => h.lastSnapshot = snap;
@@ -851,6 +869,219 @@ void main() {
     test('FlutterCallRtc.audioStats без соединения → null', () async {
       final rtc = FlutterCallRtc(<String, dynamic>{});
       expect(await rtc.audioStats(), isNull);
+    });
+  });
+
+  group('parseConnectionPath (путь медиа: P2P/Relay)', () {
+    test('selected-пара srflx↔srflx → P2P (невыбранные пары игнорируются)', () {
+      final path = parseConnectionPath(<webrtc.StatsReport>[
+        _report('L1', 'candidate', {'candidateType': 'srflx'}),
+        _report('R1', 'candidate', {'candidateType': 'srflx'}),
+        // Невыбранная relay-пара: медиа через неё не идёт.
+        _report('L2', 'candidate', {'candidateType': 'relay'}),
+        _report('R2', 'candidate', {'candidateType': 'relay'}),
+        _report('P2', 'candidate-pair', {
+          'selected': false,
+          'state': 'succeeded',
+          'currentRoundTripTime': 0.02,
+          'localCandidateId': 'L2',
+          'remoteCandidateId': 'R2',
+        }),
+        _report('P1', 'candidate-pair', {
+          'selected': true,
+          'currentRoundTripTime': 0.01,
+          'localCandidateId': 'L1',
+          'remoteCandidateId': 'R1',
+        }),
+      ]);
+
+      expect(path, isNotNull);
+      expect(path!.isP2P, isTrue);
+      expect(path.isRelay, isFalse);
+      expect(path.kind, 'P2P');
+      expect(path.label, 'P2P (srflx↔srflx)');
+    });
+
+    test('selected-пара с relay → Relay (relay↔srflx)', () {
+      final path = parseConnectionPath(<webrtc.StatsReport>[
+        _report('L1', 'local-candidate', {'candidateType': 'relay'}),
+        _report('R1', 'remote-candidate', {'candidateType': 'srflx'}),
+        _report('P1', 'candidate-pair', {
+          'selected': true,
+          'localCandidateId': 'L1',
+          'remoteCandidateId': 'R1',
+        }),
+      ]);
+
+      expect(path, isNotNull);
+      expect(path!.isRelay, isTrue);
+      expect(path.isP2P, isFalse);
+      expect(path.label, 'Relay (relay↔srflx)');
+    });
+
+    test(
+      'без selected: succeeded + RTT → берётся, succeeded без RTT — нет',
+      () {
+        final path = parseConnectionPath(<webrtc.StatsReport>[
+          _report('L1', 'local-candidate', {'candidateType': 'host'}),
+          _report('R1', 'remote-candidate', {'candidateType': 'host'}),
+          _report('L2', 'local-candidate', {'candidateType': 'relay'}),
+          _report('R2', 'remote-candidate', {'candidateType': 'relay'}),
+          // succeeded, но RTT ещё нет — такую пару не берём.
+          _report('P1', 'candidate-pair', {
+            'state': 'succeeded',
+            'localCandidateId': 'L1',
+            'remoteCandidateId': 'R1',
+          }),
+          _report('P2', 'candidate-pair', {
+            'state': 'succeeded',
+            'currentRoundTripTime': 0.005,
+            'localCandidateId': 'L2',
+            'remoteCandidateId': 'R2',
+          }),
+        ]);
+
+        expect(path?.label, 'Relay (relay↔relay)');
+      },
+    );
+
+    test('выбранной пары нет или типы кандидатов не пришли → null', () {
+      expect(parseConnectionPath(const <webrtc.StatsReport>[]), isNull);
+      // selected-пара есть, но без типов кандидатов.
+      expect(
+        parseConnectionPath(<webrtc.StatsReport>[
+          _report('P1', 'candidate-pair', {
+            'selected': true,
+            'localCandidateId': 'L1',
+            'remoteCandidateId': 'R1',
+          }),
+        ]),
+        isNull,
+      );
+      // Пара не выбрана и соединение не succeeded.
+      expect(
+        parseConnectionPath(<webrtc.StatsReport>[
+          _report('L1', 'local-candidate', {'candidateType': 'host'}),
+          _report('R1', 'remote-candidate', {'candidateType': 'host'}),
+          _report('P1', 'candidate-pair', {
+            'selected': false,
+            'state': 'in-progress',
+            'localCandidateId': 'L1',
+            'remoteCandidateId': 'R1',
+          }),
+        ]),
+        isNull,
+      );
+    });
+  });
+
+  group('путь медиа: getConnectionPath и лог [call][path]', () {
+    /// Довести звонок до `connected` (исходящий, собеседник `bob`).
+    Future<void> connect(_Harness h) async {
+      await h.service.startCall('bob');
+      await h.service.handleAnswer(<String, dynamic>{
+        'type': 'call_answer',
+        'call_id': h.service.callId,
+        'sdp': _sdp,
+      });
+      h.rtcs.single.emitState('connected');
+    }
+
+    test('connected: через задержку путь попадает в снимок и в лог', () async {
+      final lines = <String>[];
+      final h = _harness(onStats: lines.add);
+      await connect(h);
+      // Задержка (10 мс в тесте) ещё не прошла — getStats по пути не звали.
+      expect(h.rtcs.single.pathPolls, 0);
+      h.rtcs.single.path = const CallConnectionPath(
+        localType: 'srflx',
+        remoteType: 'srflx',
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(h.rtcs.single.pathPolls, 1);
+      expect(h.service.connectionPath?.label, 'P2P (srflx↔srflx)');
+      expect(h.lastSnapshot?.connectionPath?.label, 'P2P (srflx↔srflx)');
+      expect(
+        lines,
+        contains('[call][path] call=${h.service.callId} P2P (srflx↔srflx)'),
+      );
+    });
+
+    test('getConnectionPath() возвращает строку пути (Relay)', () async {
+      final h = _harness();
+      await connect(h);
+      h.rtcs.single.path = const CallConnectionPath(
+        localType: 'relay',
+        remoteType: 'srflx',
+      );
+
+      expect(await h.service.getConnectionPath(), 'Relay (relay↔srflx)');
+      expect(h.lastSnapshot?.connectionPath?.label, 'Relay (relay↔srflx)');
+    });
+
+    test(
+      'вне connected getConnectionPath() → null и getStats не зовём',
+      () async {
+        final h = _harness();
+        expect(await h.service.getConnectionPath(), isNull);
+
+        await h.service.startCall('bob');
+        expect(await h.service.getConnectionPath(), isNull);
+        expect(h.rtcs.single.pathPolls, 0);
+      },
+    );
+
+    test('без onStats (release) путь всё равно определяется', () async {
+      final h = _harness();
+      await connect(h);
+      h.rtcs.single.path = const CallConnectionPath(
+        localType: 'srflx',
+        remoteType: 'host',
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(h.lastSnapshot?.connectionPath?.label, 'P2P (srflx↔host)');
+    });
+
+    test('ошибка платформы: путь неизвестен, звонок жив', () async {
+      final lines = <String>[];
+      final h = _harness(onStats: lines.add);
+      await connect(h);
+      h.rtcs.single.throwOnPath = true;
+
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(h.service.state, CallState.connected);
+      expect(h.service.connectionPath, isNull);
+      expect(
+        lines,
+        contains('[call][path] call=${h.service.callId} неизвестно'),
+      );
+    });
+
+    test('завершение звонка сбрасывает путь в снимке', () async {
+      final h = _harness();
+      await connect(h);
+      h.rtcs.single.path = const CallConnectionPath(
+        localType: 'host',
+        remoteType: 'host',
+      );
+      await h.service.getConnectionPath();
+      expect(h.lastSnapshot?.connectionPath, isNotNull);
+
+      await h.service.endCall();
+
+      expect(h.service.state, CallState.ended);
+      expect(h.service.connectionPath, isNull);
+      expect(h.lastSnapshot?.connectionPath, isNull);
+    });
+
+    test('FlutterCallRtc.connectionPath без соединения → null', () async {
+      final rtc = FlutterCallRtc(<String, dynamic>{});
+      expect(await rtc.connectionPath(), isNull);
     });
   });
 }
