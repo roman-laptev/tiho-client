@@ -481,6 +481,33 @@ class SystemNotifications {
     }
   }
 
+  /// Запускает звуковой сигнал звонка на Android: [kind] — `dial` (гудок
+  /// исходящего при `calling`) или `ring` (рингтон входящего при `ringing`).
+  ///
+  /// Нативный `MediaPlayer` (loop, системный рингтон / гудок из `res/raw`),
+  /// silent mode проверяется по `AudioManager.ringerMode`, аудиофокус WebRTC
+  /// не трогается (см. `TihoCallSounds.kt`). На других платформах — no-op:
+  /// на Linux сигнал играет `audioplayers` (см. `CallSoundPlayer`).
+  static Future<void> startCallSound(String kind) async {
+    if (!isAndroid) return;
+    try {
+      await _callChannel.invokeMethod<void>('startCallSound', {'kind': kind});
+    } catch (e) {
+      debugPrint('SystemNotifications startCallSound error: $e');
+    }
+  }
+
+  /// Останавливает звуковой сигнал звонка (Android): звонок соединён,
+  /// завершён, отклонён. На других платформах — no-op.
+  static Future<void> stopCallSound() async {
+    if (!isAndroid) return;
+    try {
+      await _callChannel.invokeMethod<void>('stopCallSound');
+    } catch (e) {
+      debugPrint('SystemNotifications stopCallSound error: $e');
+    }
+  }
+
   /// «Закрепляет» аудио-менеджер flutter_webrtc за текущим звонком (Android).
   ///
   /// Плагин держит один статический `AudioSwitchManager.instance` на процесс:

@@ -19,13 +19,17 @@ import java.io.File
 // - tiho_notifications (IMPORTANCE_HIGH) — новые сообщения в фоне;
 // - tiho_background (IMPORTANCE_LOW) — постоянное тихое уведомление
 //   foreground service, который держит WebSocket в фоне (без FCM);
-// - tiho_calls (IMPORTANCE_HIGH) — входящие звонки с кнопками;
+// - tiho_calls_v2 (IMPORTANCE_HIGH, без звука) — входящие звонки с кнопками;
+//   звучит свой рингтон (TihoCallSounds: системный RingtoneManager, loop) —
+//   прежний канал tiho_calls со звуком больше не используется;
 // - tiho_call_active (IMPORTANCE_LOW) — постоянное уведомление активного
 //   звонка (foreground service типа microphone, Модуль 5).
 object TihoNotifications {
     const val MESSAGES_CHANNEL_ID = "tiho_notifications"
     const val SERVICE_CHANNEL_ID = "tiho_background"
-    const val CALLS_CHANNEL_ID = "tiho_calls"
+    // v2: отдельный id, потому что звук уже созданного канала Android менять
+    // не даёт (у пользователей канал tiho_calls остался со звуком).
+    const val CALLS_CHANNEL_ID = "tiho_calls_v2"
     const val CALL_ACTIVE_CHANNEL_ID = "tiho_call_active"
     const val EXTRA_CHAT_ID = "chatId"
     const val EXTRA_CALL_ID = "callId"
@@ -64,15 +68,17 @@ object TihoNotifications {
             manager.createNotificationChannel(channel)
         }
 
-        // Входящие звонки: высокий приоритет (звук/вибрация), чтобы
-        // уведомление с кнопками «Принять»/«Отклонить» было видно на экране.
+        // Входящие звонки: высокий приоритет (heads-up + вибрация), но БЕЗ
+        // своего звука — звучит наш рингтон (TihoCallSounds: системный
+        // RingtoneManager, loop, silent mode), иначе звук был бы двойным.
         if (manager.getNotificationChannel(CALLS_CHANNEL_ID) == null) {
             val channel = NotificationChannel(
                 CALLS_CHANNEL_ID,
                 "Входящие звонки",
                 NotificationManager.IMPORTANCE_HIGH,
             )
-            channel.description = "Входящие голосовые звонки"
+            channel.description = "Входящие голосовые звонки (звук — рингтон звонка)"
+            channel.setSound(null, null)
             manager.createNotificationChannel(channel)
         }
 

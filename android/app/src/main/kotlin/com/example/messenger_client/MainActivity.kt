@@ -25,7 +25,8 @@ import io.flutter.plugin.common.MethodChannel
 //   активного звонка (тип microphone, Модуль 5); pinCallAudio/releaseCallAudio
 //   — «закрепление» и отпускание аудио-менеджера flutter_webrtc (гонка
 //   AudioSwitchManager.stop() при быстром перезвоне); requestCallPermissions —
-//   RECORD_AUDIO + BLUETOOTH_CONNECT до getUserMedia;
+//   RECORD_AUDIO + BLUETOOTH_CONNECT до getUserMedia; startCallSound/
+//   stopCallSound — гудок исходящего и рингтон входящего (TihoCallSounds);
 // - tiho/battery: статус оптимизации батареи, системный диалог её отключения
 //   и OEM-страница «Автозапуск» (без этого HyperOS/MIUI морозят FGS в фоне).
 class MainActivity : FlutterActivity() {
@@ -199,6 +200,18 @@ class MainActivity : FlutterActivity() {
                 // getUserMedia, чтобы ADM/PeerConnection не поднимались раньше
                 // разрешения на микрофон.
                 "requestCallPermissions" -> requestCallPermissions(result)
+                // Звуковые сигналы звонка: гудок исходящего (`dial`) и рингтон
+                // входящего (`ring`). Нативный MediaPlayer, аудиофокус WebRTC
+                // не трогает (см. TihoCallSounds).
+                "startCallSound" -> {
+                    val kind = call.argument<String>("kind") ?: ""
+                    TihoCallSounds.start(this, kind)
+                    result.success(null)
+                }
+                "stopCallSound" -> {
+                    TihoCallSounds.stop()
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }

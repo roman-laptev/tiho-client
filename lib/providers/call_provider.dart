@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/call_service.dart';
+import '../services/call_sounds.dart';
 import '../services/server_config.dart';
 import '../services/system_notifications.dart';
 import 'auth_provider.dart';
@@ -37,6 +39,46 @@ final iceServersProvider = NotifierProvider<IceServersNotifier, List<String>>(
   IceServersNotifier.new,
 );
 
+const String _kCallSoundsKey = 'call_sounds';
+
+/// Включены ли звуковые сигналы звонков (гудок при `calling`, рингтон при
+/// `ringing`) — переключатель в настройках. На Android дополнительно действует
+/// системный silent mode: его проверяет нативная сторона (`AudioManager`).
+class CallSoundsEnabledNotifier extends Notifier<bool> {
+  @override
+  bool build() {
+    // Асинхронная загрузка из prefs — обновит state после.
+    _load();
+    return true;
+  }
+
+  Future<void> _load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      state = prefs.getBool(_kCallSoundsKey) ?? true;
+    } catch (_) {}
+  }
+
+  Future<void> set(bool enabled) async {
+    state = enabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kCallSoundsKey, enabled);
+    } catch (_) {}
+  }
+}
+
+final callSoundsEnabledProvider =
+    NotifierProvider<CallSoundsEnabledNotifier, bool>(
+      CallSoundsEnabledNotifier.new,
+    );
+
+/// Плеер звуковых сигналов звонка: Android — канал `tiho/call`, Linux —
+/// audioplayers, остальные платформы — no-op. В тестах подменяется фейком.
+final callSoundPlayerProvider = Provider<CallSoundPlayer>(
+  (ref) => PlatformCallSoundPlayer(),
+);
+
 /// Звонки 1-на-1: связывает [CallService] с WebSocket (PROTOCOL.md §4.13).
 ///
 /// Состояние для UI — [CallSnapshot] (`ref.watch(callProvider)`). Входящие
@@ -45,6 +87,14 @@ class CallNotifier extends Notifier<CallSnapshot> {
   CallService? _service;
   StreamSubscription<Map<String, dynamic>>? _framesSub;
   StreamSubscription<bool>? _connSub;
+
+  /// Какой сигнал звонка играет сейчас (null — тишина): дедупликация
+  /// снимков (смена muted/speakerOn звук не перезапускает).
+  CallSound? _sound;
+
+  /// Плеер сигналов (создаётся лениво: пока снимков звонка не было, он не
+  /// нужен).
+  CallSoundPlayer? _soundPlayer;
 
   @override
   CallSnapshot build() {
@@ -57,6 +107,11 @@ class CallNotifier extends Notifier<CallSnapshot> {
     });
     // Звонок должен обрабатываться и без открытого экрана чата.
     ref.keepAlive();
+    // Тумблер «Звуки звонков» могут переключить прямо во время звонка.
+    ref.listen<bool>(
+      callSoundsEnabledProvider,
+      (_, __) => _syncCallSound(state),
+    );
     ref.onDispose(() {
       _framesSub?.cancel();
       _connSub?.cancel();
@@ -65,6 +120,10 @@ class CallNotifier extends Notifier<CallSnapshot> {
       // Провайдер умирает (выход из аккаунта и т.п.) — активного звонка быть
       // не может, foreground service звонка тоже не нужен.
       unawaited(SystemNotifications.stopCallForeground());
+      final player = _soundPlayer;
+      _soundPlayer = null;
+      _sound = null;
+      if (player != null) unawaited(player.dispose());
     });
     return CallSnapshot.idle;
   }
@@ -87,11 +146,15 @@ class CallNotifier extends Notifier<CallSnapshot> {
   }
 
   /// Новый снимок звонка: обновляем состояние UI, показываем/убираем
-  /// системное уведомление о входящем звонке (Модуль 4) и держим foreground
-  /// service активного звонка (Модуль 5, Android).
+  /// системное уведомление о входящем звонке (Модуль 4), держим foreground
+  /// service активного звонка (Модуль 5, Android) и звуковой сигнал
+  /// (гудок/рингтон).
   void _onSnapshot(CallSnapshot snap) {
     final prev = state;
     state = snap;
+    // Сигнал звонка: гудок при calling, рингтон при ringing, тишина в
+    // connected/ended.
+    _syncCallSound(snap);
     // Активный звонок: FGS типа microphone, пока идёт разговор.
     _syncCallForeground(prev, snap);
     if (snap.state == CallState.ringing && snap.incoming) {
@@ -152,6 +215,39 @@ class CallNotifier extends Notifier<CallSnapshot> {
     );
   }
 
+  /// Звук по состоянию звонка: `calling` → гудок, `ringing` → рингтон,
+  /// `connected`/`ended`/`idle` → тишина. Сравниваем с текущим сигналом,
+  /// чтобы повторные снимки (смена muted/speakerOn) звук не перезапускали, а
+  /// также чтобы учесть настройку «Звуки звонков».
+  void _syncCallSound(CallSnapshot snap) {
+    final wanted = switch (snap.state) {
+      CallState.calling => CallSound.dial,
+      CallState.ringing => snap.incoming ? CallSound.ring : null,
+      _ => null,
+    };
+    final enabled = ref.read(callSoundsEnabledProvider);
+    final desired = enabled ? wanted : null;
+    if (desired == _sound) return;
+    _sound = desired;
+    final CallSoundPlayer player =
+        _soundPlayer ?? ref.read(callSoundPlayerProvider);
+    _soundPlayer = player;
+    if (desired == null) {
+      unawaited(player.stop());
+    } else {
+      unawaited(player.play(desired));
+    }
+  }
+
+  /// Немедленно погасить сигнал (принятие входящего: рингтон не должен
+  /// играть, пока поднимается соединение — состояние ещё `ringing`).
+  void _stopSound() {
+    if (_sound == null) return;
+    _sound = null;
+    final player = _soundPlayer;
+    if (player != null) unawaited(player.stop());
+  }
+
   /// Приложение в фоне / окно не в фокусе? Критерии те же, что для
   /// уведомлений о сообщениях (`notifications_provider`: Android —
   /// lifecycle `inactive`/`hidden`/`paused`, десктоп — `windowFocusedProvider`).
@@ -180,11 +276,18 @@ class CallNotifier extends Notifier<CallSnapshot> {
   /// Начать исходящий звонок [peerId] (1:1, только голос).
   Future<void> startCall(String peerId) => _svc.startCall(peerId);
 
-  /// Принять входящий звонок (кнопка «Принять»).
-  Future<void> acceptCall() => _svc.acceptCall();
+  /// Принять входящий звонок (кнопка «Принять»). Рингтон глохнет сразу:
+  /// состояние ещё `ringing`, пока не поднято соединение (`connected`).
+  Future<void> acceptCall() {
+    _stopSound();
+    return _svc.acceptCall();
+  }
 
-  /// Отклонить входящий звонок (кнопка «Отклонить»).
-  Future<void> rejectCall() => _svc.rejectCall();
+  /// Отклонить входящий звонок (кнопка «Отклонить»); рингтон глохнет.
+  Future<void> rejectCall() {
+    _stopSound();
+    return _svc.rejectCall();
+  }
 
   /// Завершить/отменить текущий звонок (`hangup` или `error`).
   Future<void> endCall({String reason = 'hangup'}) =>

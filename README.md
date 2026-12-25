@@ -34,7 +34,10 @@ Android: скачайте APK из релиза и установите
 ## Требования
 
 - Flutter 3.47+ (Dart 3.10+; в `pubspec.yaml` — `sdk: ^3.10.0`)
-- Linux: `libsecret-devel`, `gtk3-devel` (для `flutter_secure_storage`, `window_manager`)
+- Linux: `libsecret-devel`, `gtk3-devel` (для `flutter_secure_storage`,
+  `window_manager`), dev-пакеты GStreamer `gstreamer1-plugins-base-devel`
+  (Fedora) или `libgstreamer1.0-dev` + `libgstreamer-plugins-base1.0-dev`
+  (Debian/Ubuntu) — для `audioplayers` (звуки звонков), см. `INSTALL.md`
 - Android: Android SDK + эмулятор/устройство (для `flutter run -d android`)
 - macOS: Flutter 3.50+ (Dart 3.14+), полный Xcode (не только Command Line
   Tools), CocoaPods (`brew install cocoapods` — нужен для
@@ -266,6 +269,10 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
   (STUN/TURN) из `auth_ok`, входящий звонок в фоне — системное уведомление с
   кнопками «Принять»/«Отклонить» (Linux и Android), активный звонок — FGS на
   Android; в debug-сборке — лог статистики звука `[call][stats]` раз в 2 с.
+- Звуковые сигналы звонков: гудок при исходящем (`calling`), рингтон при
+  входящем (`ringing`), тишина при соединении/завершении; Android — системный
+  рингтон и гудок из ресурсов (`MediaPlayer`, silent mode учитывается),
+  Linux — `audioplayers`; переключатель «Звуки звонков» в настройках.
 - Настройки: тёмная тема, размер шрифта (мелкий/средний/крупный); под строкой
   «Настройки» в списке чатов — версия клиента (`ver. 1.4.0 (6) release`).
 - Превью ссылок: карточка под сообщением (og:image, заголовок, описание, домен),

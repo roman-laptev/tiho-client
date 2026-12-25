@@ -65,6 +65,11 @@ dependencies:
   # `version:` в pubspec.yaml, поэтому новая версия подхватывается сама.
   package_info_plus: ^9.0.1
   flutter_webrtc: ^1.8.0
+  # Короткие сигналы звонка (гудок при `calling`, рингтон при `ringing`) на
+  # Linux: WAV из assets/sounds, зациклен через ReleaseMode.loop. На Android
+  # звук играет нативный MediaPlayer/RingtoneManager через канал `tiho/call`
+  # (TihoCallSounds.kt) — аудиофокус WebRTC он не трогает.
+  audioplayers: ^6.8.1
 
 # SQLCipher вместо обычного SQLite: package:sqlite3 скачивает готовый
 # бинарник с шифрованием (см. doc/hook.md в пакете sqlite3).
@@ -99,4 +104,6 @@ flutter:
   # и таскбара (встраивается в бинарник через GResource).
   assets:
     - linux/runner/icons/app_icon.png
+    # Короткие сигналы звонка (гудок `calling`, рингтон `ringing`) для Linux.
+    - assets/sounds/
 

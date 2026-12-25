@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/avatar_versions.dart';
 import '../providers/auth_provider.dart';
 import '../providers/battery_optimization_provider.dart';
+import '../providers/call_provider.dart';
 import '../providers/data_providers.dart';
 import '../providers/font_scale_provider.dart';
 import '../providers/history_provider.dart';
@@ -33,6 +34,7 @@ class SettingsScreen extends ConsumerWidget {
       backgroundNotificationsEnabledProvider,
     );
     final smileysOn = ref.watch(smileysEnabledProvider);
+    final callSoundsOn = ref.watch(callSoundsEnabledProvider);
     final photoQuality = ref.watch(photoQualityProvider);
     final stripExif = ref.watch(stripExifProvider);
 
@@ -98,6 +100,18 @@ class SettingsScreen extends ConsumerWidget {
                   .read(backgroundNotificationsEnabledProvider.notifier)
                   .set(v),
             ),
+          // Звуки звонков (гудок при исходящем, рингтон при входящем). На
+          // Android дополнительно действует системный silent mode.
+          SwitchListTile(
+            title: const Text('Звуки звонков', style: TextStyle(fontSize: 28)),
+            subtitle: const Text(
+              'Гудок при исходящем звонке и рингтон при входящем',
+              style: TextStyle(fontSize: 16),
+            ),
+            value: callSoundsOn,
+            onChanged: (v) =>
+                ref.read(callSoundsEnabledProvider.notifier).set(v),
+          ),
           // Android: фоновая работа зависит от оптимизации батареи и
           // OEM-«Автозапуска» (HyperOS/MIUI и др. морозят FGS в фоне).
           if (BatteryOptimization.isSupported) ...[

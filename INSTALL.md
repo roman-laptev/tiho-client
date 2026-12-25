@@ -25,6 +25,19 @@
 
       sudo apt-get install -y libgtk-3-0 libsecret-1-0
 
+- звуковые сигналы звонков (гудок/рингтон, плагин `audioplayers_linux`)
+  используют библиотеки GStreamer `libgstapp-1.0`, `libgstbase-1.0`,
+  `libgstreamer-1.0` — в готовом бандле из релиза достаточно рантайма
+  (`libgstreamer1.0-0`, `libgstreamer-plugins-base1.0-0`; в Fedora —
+  `gstreamer1-plugins-base`), обычно уже установлены с системой
+- **для сборки из исходников** — dev-пакеты GStreamer (без них
+  `flutter build linux` падает на `pkg_check_modules` → `gstreamer-app-1.0`):
+
+      # Debian / Ubuntu
+      sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      # Fedora / RHEL
+      sudo dnf install -y gstreamer1-plugins-base-devel
+
 - опционально: `ffmpeg` (превью видео на Linux), `libglib2.0-bin`
   (команда `gio` — открытие файлов во внешнем приложении)
 
@@ -201,6 +214,7 @@ macOS: удалите приложение из `/Applications`. Данные (�
 | Симптом | Причина и решение |
 |---|---|
 | Linux: приложение не стартует | проверьте зависимости: `ldd /opt/tiho-client/tiho-client \| grep 'not found'`; доустановите `libgtk-3-0 libsecret-1-0` |
+| Linux: `flutter build linux` падает на `gstreamer-app-1.0` / `pkg_check_modules` | не хватает dev-пакетов GStreamer: `sudo dnf install -y gstreamer1-plugins-base-devel` (Fedora) или `sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` (Debian/Ubuntu) |
 | «Не удалось подключиться» / бесконечный реконнект | неверный адрес (нужен `ws://host:port/ws`), сервер не запущен или порт 8080 закрыт файрволом; с Android нельзя `localhost` — только IP сервера (`10.0.2.2` для эмулятора) |
 | Подключение есть, но не загружаются медиа/аватарки/ключи | клиент использует тот же хост и порт для HTTP; проверьте доступность `http://<host>:8080` с устройства, адрес должен быть с тем же портом |
 | Неверный токен / отказ входа | токен должен совпадать с `secret` в `users.json` сервера; проверьте логи сервера |
