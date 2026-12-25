@@ -17,6 +17,15 @@
          Без RECORD_AUDIO getUserMedia не откроет микрофон. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <!-- Bluetooth-гарнитуры (Android 12+): без BLUETOOTH_CONNECT маршрутизация
+         звука звонка на Bluetooth-наушники недоступна (flutter_webrtc /
+         AudioSwitch). BLUETOOTH — для Android 11 и ниже, там разрешение
+         установочное. Запрашиваются в рантайме при первом звонке
+         (канал `tiho/call`, requestCallPermissions). -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30"/>
     <!-- Активный звонок (Модуль 5): Android 14+ требует отдельное разрешение
          на каждый тип foreground service — для типа microphone это
          FOREGROUND_SERVICE_MICROPHONE. Тип phoneCall не берём: он требует

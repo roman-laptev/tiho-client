@@ -12,6 +12,8 @@ import 'dart:math';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart' as webrtc;
 
+import 'system_notifications.dart';
+
 /// Таймаут звонка без ответа. Совпадает с серверным (PROTOCOL.md §4.13.3
 /// п.2): 30 с без `call_answer` — звонок завершается.
 const Duration kCallTimeout = Duration(seconds: 30);
@@ -381,6 +383,11 @@ abstract class CallRtc {
   /// Включает/выключает громкую связь (только Android/iOS; на десктопе no-op).
   Future<void> setSpeakerphoneOn(bool enabled);
 
+  /// «Закрепляет» аудио-менеджер платформы за текущим звонком (Android:
+  /// переактивация `AudioSwitchManager` + повторное применение маршрута).
+  /// По умолчанию — no-op (десктоп, iOS, фейки в тестах).
+  Future<void> pinAudio() async {}
+
   /// Закрывает peer connection и останавливает микрофон (идемпотентно).
   Future<void> close();
 
@@ -401,6 +408,13 @@ class FlutterCallRtc implements CallRtc {
   webrtc.RTCPeerConnection? _pc;
   webrtc.MediaStream? _local;
 
+  /// Громкая связь (кнопка «Динамик» в UI): false — гарнитура/ухо.
+  /// Держим здесь, чтобы «пин» аудио применял актуальный маршрут.
+  bool _speakerOn = false;
+
+  /// Android: «звонковая» аудио-конфигурация закреплена (один раз на процесс).
+  static bool _audioConfigured = false;
+
   @override
   void Function(Map<String, dynamic> candidate)? onIceCandidate;
 
@@ -409,6 +423,29 @@ class FlutterCallRtc implements CallRtc {
 
   @override
   void Function(String state)? onConnectionState;
+
+  /// Android: одноразово фиксируем «звонковую» конфигурацию плагина
+  /// (`MODE_IN_COMMUNICATION`, `USAGE_VOICE_COMMUNICATION` — дефолт
+  /// flutter_webrtc, но пусть будет явно, чтобы её не сбил другой режим).
+  Future<void> _ensureCallAudioConfiguration() async {
+    if (!Platform.isAndroid || _audioConfigured) return;
+    try {
+      await webrtc.Helper.setAndroidAudioConfiguration(
+        webrtc.AndroidAudioConfiguration.communication,
+      );
+      _audioConfigured = true;
+    } catch (_) {
+      // Платформа не дала применить конфигурацию — остаются дефолты плагина.
+    }
+  }
+
+  /// Закрепляет аудио-менеджер flutter_webrtc за звонком (Android):
+  /// переактивация `AudioSwitchManager` + маршрут по [_speakerOn].
+  Future<void> _pinAudio() =>
+      SystemNotifications.pinCallAudio(speakerOn: _speakerOn);
+
+  @override
+  Future<void> pinAudio() => _pinAudio();
 
   /// Peer connection создаётся лениво и один раз на звонок.
   Future<webrtc.RTCPeerConnection> _ensurePc() async {
@@ -428,6 +465,9 @@ class FlutterCallRtc implements CallRtc {
     pc.onTrack = (event) {
       final streams = event.streams;
       if (streams.isEmpty) return;
+      // Пришёл голос собеседника: аудио-менеджер точно должен быть активен
+      // (плагин мог отпустить его в dispose прошлого PeerConnection).
+      unawaited(_pinAudio());
       onRemoteStream?.call(streams.first);
     };
     pc.onConnectionState = (st) => onConnectionState?.call(_pcStateName(st));
@@ -448,15 +488,29 @@ class FlutterCallRtc implements CallRtc {
 
   @override
   Future<void> startLocalAudio() async {
-    final pc = await _ensurePc();
+    // Порядок важен: разрешения → getUserMedia → PeerConnection.
+    // `createPeerConnection` — первый вызов flutter_webrtc, а он тянет за
+    // собой нативный `initialize()` (PeerConnectionFactory + ADM
+    // JavaAudioDeviceModule). Если ADM поднимется до гранта RECORD_AUDIO,
+    // звук может «умереть» — поэтому сначала разрешения, затем микрофон, и
+    // только потом PeerConnection.
+    if (!await SystemNotifications.requestCallPermissions()) {
+      throw StateError('RECORD_AUDIO не разрешён');
+    }
+    await _ensureCallAudioConfiguration();
+    await _pinAudio();
     // Только голос: видео не запрашиваем (модель продукта — только звонки).
     final stream = await webrtc.navigator.mediaDevices.getUserMedia(
       <String, dynamic>{'audio': true, 'video': false},
     );
     _local = stream;
+    // Микрофон открыт — закрепляем аудио-менеджер ещё раз (до и после PC).
+    await _pinAudio();
+    final pc = await _ensurePc();
     for (final track in stream.getAudioTracks()) {
       await pc.addTrack(track, stream);
     }
+    await _pinAudio();
   }
 
   @override
@@ -483,6 +537,8 @@ class FlutterCallRtc implements CallRtc {
   Future<void> setRemoteDescription(String sdp, String type) async {
     final pc = await _ensurePc();
     await pc.setRemoteDescription(webrtc.RTCSessionDescription(sdp, type));
+    // Удалённый поток пришёл — закрепляем маршрут/фокус за этим звонком.
+    await _pinAudio();
   }
 
   @override
@@ -522,19 +578,28 @@ class FlutterCallRtc implements CallRtc {
         } catch (_) {}
       }
     }
+    // Аудио-менеджер плагина мог быть отпущен (stop() прошлого звонка) —
+    // закрепляем его перед и после вызова Helper.
+    await _pinAudio();
     // Уровень аудиоустройства: Android/iOS/macOS (на остальных — no-op).
     try {
       await webrtc.Helper.setMicrophoneMuted(muted);
     } catch (_) {}
+    await _pinAudio();
   }
 
   @override
   Future<void> setSpeakerphoneOn(bool enabled) async {
     // Громкая связь есть только на мобильных; на десктопе — no-op.
     if (!Platform.isAndroid && !Platform.isIOS) return;
+    _speakerOn = enabled;
+    // Маршрут вывода применяем и через pin (Android: AudioSwitchManager
+    // выбирает Bluetooth/проводные наушники → ухо при speakerOn=false).
+    await _pinAudio();
     try {
       await webrtc.Helper.setSpeakerphoneOn(enabled);
     } catch (_) {}
+    await _pinAudio();
   }
 
   @override
@@ -543,6 +608,7 @@ class FlutterCallRtc implements CallRtc {
     _pc = null;
     final local = _local;
     _local = null;
+    _speakerOn = false;
     if (pc != null) {
       try {
         await pc.close();
@@ -557,6 +623,10 @@ class FlutterCallRtc implements CallRtc {
         await local.dispose();
       } catch (_) {}
     }
+    // Отпускаем аудио-менеджер плагина: звонок завершён. Нужно и для случая,
+    // когда PeerConnection не успел создаться (не выдан RECORD_AUDIO) — иначе
+    // аудиорежим/фокус остались бы «звонковыми».
+    await SystemNotifications.releaseCallAudio();
   }
 
   /// Состояние peer connection в терминах [CallRtc.onConnectionState].
@@ -704,6 +774,8 @@ class CallService {
     try {
       final rtc = _openRtc();
       await rtc.startLocalAudio();
+      // Аудио-менеджер мог быть отпущен прошлым звонком — закрепляем.
+      await rtc.pinAudio();
       final sdp = await rtc.createOffer();
       await rtc.setLocalDescription(sdp, 'offer');
       _send(<String, dynamic>{
@@ -751,6 +823,8 @@ class CallService {
     try {
       final rtc = _openRtc();
       await rtc.startLocalAudio();
+      // Аудио-менеджер мог быть отпущен прошлым звонком — закрепляем.
+      await rtc.pinAudio();
       await rtc.setRemoteDescription(offerSdp, 'offer');
       _remoteDescriptionSet = true;
       await _flushRemoteCandidates();
@@ -990,6 +1064,10 @@ class CallService {
       _cancelTimers();
       _connectedAt = DateTime.now();
       _set(CallState.connected);
+      // Плагин мог «отпустить» аудио-менеджер (stop() в dispose прошлого
+      // PeerConnection) — закрепляем аудио за этим звонком ещё раз.
+      final rtc = _rtc;
+      if (rtc != null) unawaited(rtc.pinAudio());
       // Диагностика звука: опрос getStats(), пока звонок соединён.
       _armStats();
       return;

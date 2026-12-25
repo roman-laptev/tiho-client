@@ -39,6 +39,16 @@ class _FakeRtc implements CallRtc {
   @override
   Future<void> startLocalAudio() async {
     audioStarts++;
+    calls.add('startLocalAudio');
+  }
+
+  /// Сколько раз «закрепляли» аудио-менеджер (pinAudio).
+  int pinCalls = 0;
+
+  @override
+  Future<void> pinAudio() async {
+    pinCalls++;
+    calls.add('pinAudio');
   }
 
   @override
@@ -255,6 +265,37 @@ void main() {
       expect(h.framesOf('call_offer'), hasLength(1));
     });
 
+    test('pinAudio: после старта микрофона и до createOffer', () async {
+      final h = _harness();
+      await h.service.startCall('bob');
+      final rtc = h.rtcs.single;
+      // Аудио-менеджер плагина мог быть отпущен прошлым звонком (stop() в
+      // dispose PeerConnection) — закрепляем его до отправки offer.
+      expect(rtc.pinCalls, greaterThanOrEqualTo(1));
+      final pin = rtc.calls.indexOf('pinAudio');
+      final audio = rtc.calls.indexOf('startLocalAudio');
+      final offer = rtc.calls.indexOf('createOffer');
+      expect(audio, greaterThanOrEqualTo(0));
+      expect(pin, greaterThan(audio));
+      expect(pin, lessThan(offer));
+    });
+
+    test('pinAudio: повторно при connected (после ICE)', () async {
+      final h = _harness();
+      await h.service.startCall('bob');
+      final rtc = h.rtcs.single;
+      await h.service.handleAnswer(<String, dynamic>{
+        'type': 'call_answer',
+        'call_id': h.service.callId,
+        'sdp': _sdp,
+      });
+      final before = rtc.pinCalls;
+      rtc.emitState('connected');
+      await Future<void>.delayed(Duration.zero);
+      expect(h.service.state, CallState.connected);
+      expect(rtc.pinCalls, greaterThan(before));
+    });
+
     test('call_answer: setRemoteDescription и connected по ICE', () async {
       final h = _harness();
       await h.service.startCall('bob');
@@ -363,6 +404,22 @@ void main() {
       expect(answer, hasLength(1));
       expect(answer.first['call_id'], 'c-1');
       expect(answer.first['sdp'], 'answer-sdp');
+    });
+
+    test('acceptCall закрепляет аудио-менеджер (pinAudio)', () async {
+      final h = _harness();
+      h.service.handleIncomingOffer(<String, dynamic>{
+        'type': 'call_offer',
+        'call_id': 'c-in',
+        'from': 'bob',
+        'sdp': _sdp,
+      });
+      await h.service.acceptCall();
+      final rtc = h.rtcs.single;
+      // pinAudio — после старта микрофона и до setRemoteDescription/answer.
+      final pin = rtc.calls.indexOf('pinAudio');
+      expect(pin, greaterThan(rtc.calls.indexOf('startLocalAudio')));
+      expect(pin, lessThan(rtc.calls.indexOf('setRemote:offer')));
     });
 
     test('после acceptCall ICE собеседника применяется сразу', () async {

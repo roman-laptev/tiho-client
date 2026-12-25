@@ -22,7 +22,10 @@ import io.flutter.plugin.common.MethodChannel
 //   intent'а запуска) и getInitialCallAction (холодный старт по «Принять»);
 // - tiho/background: start/stop foreground service (держит сокет в фоне);
 // - tiho/call: startCallForeground/stopCallForeground — foreground service
-//   активного звонка (тип microphone, Модуль 5);
+//   активного звонка (тип microphone, Модуль 5); pinCallAudio/releaseCallAudio
+//   — «закрепление» и отпускание аудио-менеджера flutter_webrtc (гонка
+//   AudioSwitchManager.stop() при быстром перезвоне); requestCallPermissions —
+//   RECORD_AUDIO + BLUETOOTH_CONNECT до getUserMedia;
 // - tiho/battery: статус оптимизации батареи, системный диалог её отключения
 //   и OEM-страница «Автозапуск» (без этого HyperOS/MIUI морозят FGS в фоне).
 class MainActivity : FlutterActivity() {
@@ -38,6 +41,10 @@ class MainActivity : FlutterActivity() {
 
     // Ожидающий ответ на requestPermission: системный диалог асинхронный.
     private var permissionResult: MethodChannel.Result? = null
+
+    // Ожидающий ответ на requestCallPermissions (разрешения звонка:
+    // RECORD_AUDIO + BLUETOOTH_CONNECT) — диалог тоже асинхронный.
+    private var callPermissionResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -177,6 +184,21 @@ class MainActivity : FlutterActivity() {
                     TihoCallService.stop(this)
                     result.success(null)
                 }
+                // Закрепление аудио за звонком: переактивация
+                // AudioSwitchManager + маршрут (см. TihoCallAudio).
+                "pinCallAudio" -> {
+                    val speakerOn = call.argument<Boolean>("speakerOn") ?: false
+                    result.success(TihoCallAudio.pin(speakerOn))
+                }
+                // Звонок завершён — отпускаем аудио-менеджер (фокус/режим/маршрут).
+                "releaseCallAudio" -> {
+                    TihoCallAudio.release()
+                    result.success(null)
+                }
+                // RECORD_AUDIO (+ BLUETOOTH_CONNECT на Android 12+) — до
+                // getUserMedia, чтобы ADM/PeerConnection не поднимались раньше
+                // разрешения на микрофон.
+                "requestCallPermissions" -> requestCallPermissions(result)
                 else -> result.notImplemented()
             }
         }
@@ -360,11 +382,55 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CALL_PERMISSIONS) {
+            // Звонок решает только RECORD_AUDIO: без него нет микрофона.
+            // Отказ в BLUETOOTH_CONNECT звонок не срывает — просто не будет
+            // Bluetooth-гарнитуры в маршрутах вывода.
+            val audioGranted = checkSelfPermission(
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            callPermissionResult?.success(audioGranted)
+            callPermissionResult = null
+            return
+        }
         if (requestCode != REQ_POST_NOTIFICATIONS) return
         val granted = grantResults.isNotEmpty() &&
             grantResults[0] == PackageManager.PERMISSION_GRANTED
         permissionResult?.success(granted)
         permissionResult = null
+    }
+
+    // Разрешения звонка (Android): RECORD_AUDIO — обязательно, BLUETOOTH_CONNECT
+    // (Android 12+) — для Bluetooth-гарнитур (отказ звонок не ломает). Ответ —
+    // выдан ли RECORD_AUDIO; если всё уже выдано, отвечаем сразу без диалога.
+    private fun requestCallPermissions(result: MethodChannel.Result) {
+        val needed = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (needed.isEmpty()) {
+            result.success(true)
+            return
+        }
+        // Один системный запрос за раз: если диалог звонка уже открыт
+        // (двойной тап по «Принять»), отвечаем текущим состоянием разрешения.
+        if (callPermissionResult != null) {
+            result.success(
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED,
+            )
+            return
+        }
+        callPermissionResult = result
+        requestPermissions(needed.toTypedArray(), REQ_CALL_PERMISSIONS)
     }
 
     private fun startBackgroundService() {
@@ -393,6 +459,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val REQ_POST_NOTIFICATIONS = 1001
+        private const val REQ_CALL_PERMISSIONS = 1002
     }
 }
 

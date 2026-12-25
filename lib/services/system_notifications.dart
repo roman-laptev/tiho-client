@@ -480,4 +480,59 @@ class SystemNotifications {
       debugPrint('SystemNotifications stopCallForeground error: $e');
     }
   }
+
+  /// «Закрепляет» аудио-менеджер flutter_webrtc за текущим звонком (Android).
+  ///
+  /// Плагин держит один статический `AudioSwitchManager.instance` на процесс:
+  /// `start()` он зовёт только из `getUserMedia`/`onAddTrack`, а `stop()` — сам,
+  /// когда закрыт последний `PeerConnection` (`peerConnectionDispose`). Из Dart
+  /// `start()` недоступен (`Helper.ensureAudioSession` — только iOS/macOS),
+  /// поэтому просим нативную сторону переактивировать менеджер и заново
+  /// применить маршрут вывода: `speakerOn=false` — Bluetooth/проводные наушники
+  /// → ухо, `speakerOn=true` — динамик. Идемпотентно; на других платформах —
+  /// no-op.
+  static Future<void> pinCallAudio({bool speakerOn = false}) async {
+    if (!isAndroid) return;
+    try {
+      await _callChannel.invokeMethod<void>('pinCallAudio', {
+        'speakerOn': speakerOn,
+      });
+    } catch (e) {
+      debugPrint('SystemNotifications pinCallAudio error: $e');
+    }
+  }
+
+  /// Отпускает аудио-менеджер звонка (Android): снимает аудиофокус, возвращает
+  /// режим и маршрут. То же делает сам flutter_webrtc при dispose последнего
+  /// `PeerConnection`; дублируем — на случай, когда `PeerConnection` не успел
+  /// создаться (например, не выдан `RECORD_AUDIO`). На других платформах —
+  /// no-op.
+  static Future<void> releaseCallAudio() async {
+    if (!isAndroid) return;
+    try {
+      await _callChannel.invokeMethod<void>('releaseCallAudio');
+    } catch (e) {
+      debugPrint('SystemNotifications releaseCallAudio error: $e');
+    }
+  }
+
+  /// Запрашивает разрешения звонка на Android: `RECORD_AUDIO` (обязательное —
+  /// без него нет микрофона) и `BLUETOOTH_CONNECT` на Android 12+ (нужно для
+  /// маршрутизации на Bluetooth-гарнитуры; отказ звонок не ломает).
+  ///
+  /// `true` — `RECORD_AUDIO` выдан (или платформа не Android, или канал
+  /// недоступен — тогда разрешение попросит сам flutter_webrtc в
+  /// `getUserMedia`).
+  static Future<bool> requestCallPermissions() async {
+    if (!isAndroid) return true;
+    try {
+      final granted = await _callChannel.invokeMethod<bool>(
+        'requestCallPermissions',
+      );
+      return granted ?? true;
+    } catch (e) {
+      debugPrint('SystemNotifications requestCallPermissions error: $e');
+      return true;
+    }
+  }
 }
