@@ -8,8 +8,8 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
 
 ## Релизы
 
-Последний релиз: [v1.4.0](https://github.com/roman-laptev/tiho-client/releases/latest)
-— `tiho-client-1.4.0-linux-x64.tar.gz`, `tiho-client-1.4.0-android.apk`,
+Последний релиз: [v1.4.1](https://github.com/roman-laptev/tiho-client/releases/latest)
+— `tiho-client-1.4.1-linux-x64.tar.gz`, `tiho-client-1.4.1-android.apk`,
 `install.sh`, SHA256-суммы.
 
 Установка Linux-версии (x86_64):
@@ -19,8 +19,33 @@ WebSocket — транспорт, offline-first: UI читает из БД, WS �
     sudo ./install.sh
 
 Android: скачайте APK из релиза и установите
-(`adb install -r tiho-client-1.4.0-android.apk`). Подробно —
+(`adb install -r tiho-client-1.4.1-android.apk`). Подробно —
 [INSTALL.md](INSTALL.md).
+
+## История изменений
+
+### 1.4.1 (2026-12-26)
+
+- **Звонки: стабильность аудио (Android)** — инициализация аудио-модуля (ADM)
+  до старта WebRTC-потока, удержание аудиорежима на время звонка, корректный
+  маршрут для Bluetooth- и проводных гарнитур (`BLUETOOTH_CONNECT`),
+  принудительное включение громкой связи.
+- **Звонки: длинный гудок** при исходящем вызове (`dialtone.wav`: 1.4 с тон +
+  1.2 с пауза, зациклен до ответа/отмены); ранее гудок звучал один раз.
+- **Android: датчик приближения** — экран гаснет у уха во время активного
+  звонка (`PROXIMITY_SCREEN_OFF_WAKE_LOCK`), после звонка подсветка
+  возвращается.
+- **Звонки: путь медиа (P2P/Relay)** — выбранная candidate-pair из `getStats`,
+  строка `[call][path]` в debug-логе и бейдж `call-connection-path` на экране
+  звонка.
+- Тесты: 37 файлов / 392 теста.
+
+### 1.4.0 (2026-12-24)
+
+- Голосовые звонки 1:1 (WebRTC): экран звонка, сигналинг `call_*`, ICE-серверы
+  из `auth_ok`, уведомления о входящем/активном звонке, FGS на Android,
+  диагностика звука `[call][stats]` в debug-логе.
+- `ver. 1.4.0 (6) release`, Android `versionCode 6`.
 
 ## Поддерживаемые платформы
 
@@ -161,10 +186,11 @@ Xcode (нужен пароль) или задайте `DEVELOPER_DIR` на вр�
 
     flutter test integration_test/macos_keychain_smoke_test.dart -d macos
 
-Сейчас — 33 файла / 340 тестов: libsignal (PQXDH, Double Ratchet, Sender Keys,
+Сейчас — 37 файлов / 392 теста: libsignal (PQXDH, Double Ratchet, Sender Keys,
 TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES-256-GCM),
 звонки (WebRTC-клиент, ICE/TURN из `auth_ok`, уведомления о входящем, FGS
-активного звонка на Android, статистика звука `[call][stats]`), уведомления,
+активного звонка на Android, статистика звука `[call][stats]`, звуки звонков,
+proximity-лок, путь медиа P2P/Relay), уведомления,
 оптимизация батареи и OEM-автозапуск (Android), жёсткий сброс ключей по
 `key_request`, метрики/цвета аватарок, версия клиента и smoke-тест логина.
 
@@ -268,13 +294,20 @@ TOFU), SQLCipher-БД (`db_crypto`), `read_hwm`, история, медиа (AES
   «Отменить»/«Завершить»), сигналинг `call_*` через сервер, ICE-серверы
   (STUN/TURN) из `auth_ok`, входящий звонок в фоне — системное уведомление с
   кнопками «Принять»/«Отклонить» (Linux и Android), активный звонок — FGS на
-  Android; в debug-сборке — лог статистики звука `[call][stats]` раз в 2 с.
-- Звуковые сигналы звонков: гудок при исходящем (`calling`), рингтон при
-  входящем (`ringing`), тишина при соединении/завершении; Android — системный
-  рингтон и гудок из ресурсов (`MediaPlayer`, silent mode учитывается),
-  Linux — `audioplayers`; переключатель «Звуки звонков» в настройках.
+  Android; в debug-сборке — лог статистики звука `[call][stats]` раз в 2 с и
+  лог пути медиа `[call][path]` (P2P/Relay), бейдж `call-connection-path` на
+  экране звонка.
+- Android-звонки: датчик приближения гасит экран у уха
+  (`PROXIMITY_SCREEN_OFF_WAKE_LOCK`); звук — инициализация ADM до старта
+  потока, удержание аудиорежима на звонок, маршрут для Bluetooth- и проводных
+  гарнитур (`BLUETOOTH_CONNECT`), громкая связь.
+- Звуковые сигналы звонков: длинный гудок при исходящем (`calling`,
+  `dialtone.wav` зациклен до ответа/отмены), рингтон при входящем (`ringing`),
+  тишина при соединении/завершении; Android — системный рингтон и гудок из
+  ресурсов (`MediaPlayer`, silent mode учитывается), Linux — `audioplayers`;
+  переключатель «Звуки звонков» в настройках.
 - Настройки: тёмная тема, размер шрифта (мелкий/средний/крупный); под строкой
-  «Настройки» в списке чатов — версия клиента (`ver. 1.4.0 (6) release`).
+  «Настройки» в списке чатов — версия клиента (`ver. 1.4.1 (7) release`).
 - Превью ссылок: карточка под сообщением (og:image, заголовок, описание, домен),
   тап по карточке открывает ссылку в браузере.
 - Превью видео: кадр-превью в списке чатов, в reply и в баббле (Linux/macOS — через `ffmpeg`, на macOS без него — Quick Look).
