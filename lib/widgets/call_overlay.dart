@@ -35,7 +35,7 @@ const String kRemoteVideoBlockedNotice = 'Видео собеседника не
 ///
 /// Видеозвонок ([CallSnapshot.videoCall]): удалённое видео на весь экран,
 /// своё — плавающим окном (перетаскивается, прилипает к углу), кнопки
-/// «Камера» и «Переключить камеру» (Android).
+/// «Камера» (панель) и «Переключить камеру» (Android, в углу превью).
 class CallOverlay extends ConsumerWidget {
   const CallOverlay({super.key});
 
@@ -551,83 +551,89 @@ class _VideoCallView extends ConsumerWidget {
           child: _VideoCallHeader(snapshot: snapshot),
         ),
         // Своё видео — плавающее окно: перетаскивается, липнет к углу.
+        // На Android в углу превью — кнопка переключения камеры (на Linux
+        // переключать нечего).
         if (cameraOn && localRenderer != null)
           _LocalVideoPip(
             key: const Key('call-local-video'),
             renderer: localRenderer!,
             mirror: snapshot.cameraFacing == kCameraUser,
+            onSwitchCamera: SystemNotifications.isAndroid
+                ? notifier.switchCamera
+                : null,
           ),
         // Кнопки — по центру внизу (не на всю ширину: превью может быть
-        // перетащено в нижний угол).
+        // перетащено в нижний угол). На узких экранах отступы сжимаются,
+        // чтобы четыре кнопки помещались целиком: «Переключить камеру» живёт
+        // на превью.
         Positioned(
           left: 0,
           right: 0,
           bottom: 16,
-          child: Center(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _CallButton(
-                    key: const Key('call-mute'),
-                    icon: muted ? Icons.mic_off : Icons.mic,
-                    label: muted ? 'Включить звук' : 'Микрофон',
-                    color: muted ? Colors.white : _neutral,
-                    iconColor: muted ? _activeIcon : Colors.white,
-                    onPressed: () => notifier.setMicrophoneMuted(!muted),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final tight = constraints.maxWidth < 380;
+              final gap = tight ? 8.0 : 16.0;
+              return Center(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: EdgeInsets.symmetric(horizontal: tight ? 8 : 16),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _CallButton(
+                        key: const Key('call-mute'),
+                        icon: muted ? Icons.mic_off : Icons.mic,
+                        label: muted ? 'Включить звук' : 'Микрофон',
+                        color: muted ? Colors.white : _neutral,
+                        iconColor: muted ? _activeIcon : Colors.white,
+                        onPressed: () => notifier.setMicrophoneMuted(!muted),
+                      ),
+                      SizedBox(width: gap),
+                      _CallButton(
+                        key: const Key('call-video-toggle'),
+                        icon: cameraOn ? Icons.videocam : Icons.videocam_off,
+                        label: cameraOn ? 'Камера' : 'Камера выкл',
+                        color: cameraOn ? Colors.white : _neutral,
+                        iconColor: cameraOn ? _activeIcon : Colors.white,
+                        onPressed: () => notifier.setVideoEnabled(!cameraOn),
+                      ),
+                      // Громкая связь — только Android.
+                      if (SystemNotifications.isAndroid) ...[
+                        SizedBox(width: gap),
+                        _CallButton(
+                          key: const Key('call-speaker'),
+                          icon: speakerOn ? Icons.volume_up : Icons.volume_off,
+                          label: 'Динамик',
+                          color: speakerOn ? Colors.white : _neutral,
+                          iconColor: speakerOn ? _activeIcon : Colors.white,
+                          onPressed: () =>
+                              notifier.setSpeakerphoneOn(!speakerOn),
+                        ),
+                      ],
+                      SizedBox(width: gap),
+                      if (connected)
+                        _CallButton(
+                          key: const Key('call-hangup'),
+                          icon: Icons.call_end,
+                          label: 'Завершить',
+                          color: _red,
+                          onPressed: () => notifier.endCall(),
+                        )
+                      else
+                        _CallButton(
+                          key: const Key('call-cancel'),
+                          icon: Icons.call_end,
+                          label: 'Отменить',
+                          color: _red,
+                          onPressed: () => notifier.endCall(),
+                        ),
+                    ],
                   ),
-                  const SizedBox(width: 16),
-                  _CallButton(
-                    key: const Key('call-video-toggle'),
-                    icon: cameraOn ? Icons.videocam : Icons.videocam_off,
-                    label: cameraOn ? 'Камера' : 'Камера выкл',
-                    color: cameraOn ? Colors.white : _neutral,
-                    iconColor: cameraOn ? _activeIcon : Colors.white,
-                    onPressed: () => notifier.setVideoEnabled(!cameraOn),
-                  ),
-                  // Переключение камеры и громкая связь — только Android.
-                  if (SystemNotifications.isAndroid) ...[
-                    const SizedBox(width: 16),
-                    _CallButton(
-                      key: const Key('call-switch-camera'),
-                      icon: Icons.cameraswitch,
-                      label: 'Переключить',
-                      color: _neutral,
-                      onPressed: () => notifier.switchCamera(),
-                    ),
-                    const SizedBox(width: 16),
-                    _CallButton(
-                      key: const Key('call-speaker'),
-                      icon: speakerOn ? Icons.volume_up : Icons.volume_off,
-                      label: 'Динамик',
-                      color: speakerOn ? Colors.white : _neutral,
-                      iconColor: speakerOn ? _activeIcon : Colors.white,
-                      onPressed: () => notifier.setSpeakerphoneOn(!speakerOn),
-                    ),
-                  ],
-                  const SizedBox(width: 16),
-                  if (connected)
-                    _CallButton(
-                      key: const Key('call-hangup'),
-                      icon: Icons.call_end,
-                      label: 'Завершить',
-                      color: _red,
-                      onPressed: () => notifier.endCall(),
-                    )
-                  else
-                    _CallButton(
-                      key: const Key('call-cancel'),
-                      icon: Icons.call_end,
-                      label: 'Отменить',
-                      color: _red,
-                      onPressed: () => notifier.endCall(),
-                    ),
-                ],
-              ),
-            ),
+                ),
+              );
+            },
           ),
         ),
       ],
@@ -777,12 +783,17 @@ class _LocalVideoPip extends StatefulWidget {
     super.key,
     required this.renderer,
     required this.mirror,
+    this.onSwitchCamera,
   });
 
   final webrtc.RTCVideoRenderer renderer;
 
   /// Зеркалить превью (фронтальная камера — как в зеркале).
   final bool mirror;
+
+  /// Кнопка «Переключить камеру» в углу превью; null — кнопки нет
+  /// (Linux/десктоп: переключать нечего).
+  final VoidCallback? onSwitchCamera;
 
   @override
   State<_LocalVideoPip> createState() => _LocalVideoPipState();
@@ -856,13 +867,31 @@ class _LocalVideoPipState extends State<_LocalVideoPip> {
                     shadowColor: Colors.black54,
                     borderRadius: BorderRadius.circular(12),
                     clipBehavior: Clip.antiAlias,
-                    child: webrtc.RTCVideoView(
-                      widget.renderer,
-                      key: const Key('call-local-video-view'),
-                      objectFit: webrtc
-                          .RTCVideoViewObjectFit
-                          .RTCVideoViewObjectFitCover,
-                      mirror: widget.mirror,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        webrtc.RTCVideoView(
+                          widget.renderer,
+                          key: const Key('call-local-video-view'),
+                          objectFit: webrtc
+                              .RTCVideoViewObjectFit
+                              .RTCVideoViewObjectFitCover,
+                          mirror: widget.mirror,
+                        ),
+                        // Кнопка переключения камеры — поверх видео, соседом
+                        // `RTCVideoView`: зеркало применяется внутри него,
+                        // поэтому сама кнопка не зеркалируется. Угол — верхний
+                        // правый превью: не закрывает лицо и не мешает нижней
+                        // панели, даже когда окно прилипло к нижнему углу.
+                        if (widget.onSwitchCamera != null)
+                          Positioned(
+                            top: 0,
+                            right: 0,
+                            child: _PipSwitchCameraButton(
+                              onPressed: widget.onSwitchCamera!,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),
@@ -879,6 +908,53 @@ class _LocalVideoPipState extends State<_LocalVideoPip> {
     final right = pos.dx > (maxLeft + _margin) / 2;
     final bottom = pos.dy > (maxTop + _margin) / 2;
     return (right ? _pipTopRight : _pipTopLeft) + (bottom ? 2 : 0);
+  }
+}
+
+/// Маленькая кнопка «Переключить камеру» в углу превью (только Android).
+///
+/// Живёт поверх `RTCVideoView` в `Stack`, вне зеркального `Transform`
+/// превью. Тап по кнопке выигрывает у `GestureDetector` превью (pan требует
+/// смещения), поэтому перетаскивание окна при нажатии не запускается.
+class _PipSwitchCameraButton extends StatelessWidget {
+  const _PipSwitchCameraButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  /// Диаметр кнопки: маленькая, чтобы не закрывать превью (28–32 dp).
+  static const double _size = 30;
+
+  @override
+  Widget build(BuildContext context) {
+    // Подпись — через `Semantics`, а не `Tooltip`: оверлей звонка живёт в
+    // `MaterialApp.builder` рядом с навигатором, а не внутри него, и `Overlay`
+    // для всплывающей подсказки там недоступен. Плюс long-press всё равно
+    // занят перетаскиванием превью.
+    return Padding(
+      padding: const EdgeInsets.all(4),
+      child: Semantics(
+        button: true,
+        label: 'Переключить камеру',
+        child: SizedBox(
+          key: const Key('call-pip-switch-camera'),
+          width: _size,
+          height: _size,
+          child: Material(
+            color: Colors.black54,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onPressed,
+              child: const Icon(
+                Icons.cameraswitch,
+                size: 18,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

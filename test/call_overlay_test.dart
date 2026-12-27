@@ -103,6 +103,12 @@ CallSnapshot _snap(
   connectionPath: connectionPath,
 );
 
+/// Кнопка «Переключить камеру» на превью: подпись задаётся `Semantics`
+/// (не `Tooltip`: у оверлея звонка нет `Overlay`-предка).
+final Finder _pipSwitchLabel = find.byWidgetPredicate(
+  (w) => w is Semantics && w.properties.label == 'Переключить камеру',
+);
+
 /// Приложение так, как его собирает `main.dart`: оверлей в `builder`
 /// поверх навигатора (то есть поверх любого экрана).
 Widget _app(_FakeCallNotifier notifier) => ProviderScope(
@@ -372,9 +378,10 @@ void main() {
       expect(find.byKey(const Key('call-mute')), findsOneWidget);
       expect(find.byKey(const Key('call-video-toggle')), findsOneWidget);
       expect(find.byKey(const Key('call-hangup')), findsOneWidget);
-      // Переключение камеры и «Динамик» — только Android.
-      expect(find.byKey(const Key('call-switch-camera')), findsNothing);
+      // «Динамик» и переключение камеры на превью — только Android.
       expect(find.byKey(const Key('call-speaker')), findsNothing);
+      expect(find.byKey(const Key('call-pip-switch-camera')), findsNothing);
+      expect(_pipSwitchLabel, findsNothing);
       // Превью зеркальное и на Linux: камера считается фронтальной.
       final pipView = tester.widget<webrtc.RTCVideoView>(
         find.byKey(const Key('call-local-video-view')),
@@ -491,7 +498,7 @@ void main() {
   );
 
   testWidgets(
-    'Android: кнопки «Переключить» и «Динамик»; превью зеркалится',
+    'Android: «Динамик» в панели, переключение камеры — на превью; зеркало',
     variant: androidOnly,
     (tester) async {
       final r = newRenderers();
@@ -508,15 +515,49 @@ void main() {
       );
       await tester.pumpWidget(_app(n));
 
-      expect(find.byKey(const Key('call-switch-camera')), findsOneWidget);
       expect(find.byKey(const Key('call-speaker')), findsOneWidget);
-      // Фронтальная камера — зеркальное превью.
+      // В нижней панели переключателя камеры больше нет.
+      expect(find.byKey(const Key('call-switch-camera')), findsNothing);
+      expect(find.text('Переключить'), findsNothing);
+      // Кнопка переключения — внутри превью, в его правом верхнем углу.
+      final pipSwitch = find.byKey(const Key('call-pip-switch-camera'));
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('call-local-video')),
+          matching: pipSwitch,
+        ),
+        findsOneWidget,
+      );
+      expect(_pipSwitchLabel, findsOneWidget);
+      expect(pipSwitch.hitTestable(), findsOneWidget);
+      // Маленькая: 28–32 dp.
+      final btnSize = tester.getSize(pipSwitch);
+      expect(btnSize.width, inInclusiveRange(28, 32));
+      expect(btnSize.height, inInclusiveRange(28, 32));
+      // Угол превью — правый верхний.
+      final pipRect = tester.getRect(
+        find.byKey(const Key('call-local-video-pip')),
+      );
+      final btnRect = tester.getRect(pipSwitch);
+      expect(btnRect.right, lessThanOrEqualTo(pipRect.right));
+      expect(btnRect.top - pipRect.top, lessThanOrEqualTo(8));
+
+      // Фронтальная камера — зеркальное превью. Кнопка зеркалу не подлежит:
+      // она сосед `RTCVideoView` в Stack, а не его потомок.
       webrtc.RTCVideoView pipView() => tester.widget<webrtc.RTCVideoView>(
         find.byKey(const Key('call-local-video-view')),
       );
       expect(pipView().mirror, isTrue);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('call-local-video-view')),
+          matching: pipSwitch,
+        ),
+        findsNothing,
+        reason: 'кнопка вне зеркального RTCVideoView',
+      );
 
-      await tester.tap(find.byKey(const Key('call-switch-camera')));
+      await tester.tap(pipSwitch);
       await tester.pump();
       expect(n.actions, ['switchcam']);
 
@@ -533,6 +574,148 @@ void main() {
       );
       await tester.pump();
       expect(pipView().mirror, isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Android: тап по кнопке на превью не запускает перетаскивание окна',
+    variant: androidOnly,
+    (tester) async {
+      final r = newRenderers();
+      final n = _FakeCallNotifier(
+        _snap(
+          CallState.connected,
+          connectedAt: DateTime.now(),
+          videoCall: true,
+          videoEnabled: true,
+          localVideoActive: true,
+          remoteVideoActive: true,
+        ),
+        local: r.local,
+        remote: r.remote,
+      );
+      await tester.pumpWidget(_app(n));
+
+      AnimatedPositioned pip() => tester.widget<AnimatedPositioned>(
+        find.byKey(const Key('call-local-video-pip')),
+      );
+      final left = pip().left;
+      final top = pip().top;
+      // В покое окно анимируется (180 мс), при перетаскивании едет без
+      // анимации (`Duration.zero`) — длительность и есть индикатор drag.
+      final idleDuration = pip().duration;
+
+      await tester.tap(find.byKey(const Key('call-pip-switch-camera')));
+      await tester.pump();
+
+      // Тап ушёл в кнопку (gesture arena отдала его tap, а не pan превью).
+      expect(n.actions, ['switchcam']);
+      expect(pip().left, left, reason: 'окно не сдвинулось');
+      expect(pip().top, top, reason: 'окно не сдвинулось');
+      expect(pip().duration, idleDuration, reason: 'drag не начинался');
+
+      // Перетаскивание самого превью работает как раньше.
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('call-local-video-view'))),
+      );
+      await gesture.moveBy(const Offset(-30, -20));
+      await tester.pump();
+      await gesture.moveBy(const Offset(-60, -40));
+      await tester.pump();
+      expect(pip().left, lessThan(left!));
+      expect(pip().duration, Duration.zero, reason: 'окно в режиме drag');
+      await gesture.up();
+      await tester.pump();
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Android: камера выключена — превью и кнопки переключения нет',
+    variant: androidOnly,
+    (tester) async {
+      final r = newRenderers();
+      final n = _FakeCallNotifier(
+        _snap(
+          CallState.connected,
+          connectedAt: DateTime.now(),
+          videoCall: true,
+          videoEnabled: false,
+          remoteVideoActive: true,
+        ),
+        local: r.local,
+        remote: r.remote,
+      );
+      await tester.pumpWidget(_app(n));
+
+      // PiP скрыт вместе с камерой — кнопка переключения тоже.
+      expect(find.byKey(const Key('call-local-video')), findsNothing);
+      expect(find.byKey(const Key('call-pip-switch-camera')), findsNothing);
+      expect(_pipSwitchLabel, findsNothing);
+      // Остальные кнопки на месте.
+      expect(find.byKey(const Key('call-mute')), findsOneWidget);
+      expect(find.byKey(const Key('call-speaker')), findsOneWidget);
+      expect(find.byKey(const Key('call-hangup')), findsOneWidget);
+
+      // Камера вернулась — вернулись превью и кнопка на нём.
+      n.update(
+        _snap(
+          CallState.connected,
+          connectedAt: DateTime.now(),
+          videoCall: true,
+          videoEnabled: true,
+          localVideoActive: true,
+          remoteVideoActive: true,
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('call-pip-switch-camera')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Android: нижняя панель — 4 кнопки; на узком экране отступы сжимаются',
+    variant: androidOnly,
+    (tester) async {
+      final r = newRenderers();
+      final n = _FakeCallNotifier(
+        _snap(
+          CallState.connected,
+          connectedAt: DateTime.now(),
+          videoCall: true,
+          videoEnabled: true,
+          remoteVideoActive: true,
+        ),
+        local: r.local,
+        remote: r.remote,
+      );
+      await tester.pumpWidget(_app(n));
+
+      for (final key in const [
+        'call-mute',
+        'call-video-toggle',
+        'call-speaker',
+        'call-hangup',
+      ]) {
+        expect(find.byKey(Key(key)), findsOneWidget, reason: key);
+      }
+      double gap() =>
+          tester.getRect(find.byKey(const Key('call-video-toggle'))).left -
+          tester.getRect(find.byKey(const Key('call-mute'))).right;
+      expect(gap(), 16, reason: 'на широком экране обычные отступы');
+
+      // Узкий экран (компактный Android): отступы между кнопками вдвое меньше.
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(_app(n));
+      expect(gap(), 8);
+      expect(tester.takeException(), isNull, reason: 'панель не переполняется');
 
       await tester.pumpWidget(const SizedBox.shrink());
     },
