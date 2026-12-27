@@ -1,0 +1,289 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>tiho video harness</title></head>
+<body>
+<div id="videos"></div>
+<script>
+'use strict';
+// Харнесс для живого стенда видеозвонков (Chromium с fake-устройствами).
+// Подключается к tiho-server по WebSocket теми же кадрами, что и клиент,
+// и играет роль собеседника: callee (отвечает на call_offer) или caller.
+const H = {
+  ws: null, clientId: null, token: null, iceServers: [],
+  pc: null, localStream: null, videos: {}, events: [],
+  cfg: {video: true, relay: false},
+  lastCallId: null, offerSeen: null, answerSeen: null, answerSent: null, offerSent: null,
+  queued: [], pcStates: [],
+};
+
+H.connect = (wsUrl, token) => new Promise((resolve, reject) => {
+  const ws = new WebSocket(wsUrl);
+  H.ws = ws;
+  H.token = token;
+  let done = false;
+  ws.onopen = () => ws.send(JSON.stringify({type: 'auth', proto_version: 1, token: token}));
+  ws.onerror = () => { if (!done) { done = true; reject(new Error('ws error')); } };
+  ws.onclose = (e) => { H.events.push({type: 'ws_close', code: e.code}); };
+  ws.onmessage = (ev) => {
+    let f;
+    try { f = JSON.parse(ev.data); } catch (e) { return; }
+    if (f.type === 'ping') return;
+    if (f.type === 'auth_ok') {
+      H.clientId = f.client_id;
+      H.iceServers = f.ice_servers || [];
+      H.events.push({type: 'auth_ok', ice_servers: H.iceServers});
+      if (!done) { done = true; resolve({client_id: H.clientId, ice_servers: H.iceServers}); }
+      return;
+    }
+    if (f.type === 'auth_err') {
+      if (!done) { done = true; reject(new Error('auth_err:' + f.reason)); }
+      return;
+    }
+    if (f.type && f.type.indexOf('call_') === 0) {
+      H.onFrame(f).catch((e) => H.events.push({type: 'frame_error', err: String(e)}));
+    }
+  };
+});
+
+H.iceConfig = (relay) => {
+  const servers = [];
+  const stun = H.iceServers.filter((u) => u.indexOf('stun:') === 0 || u.indexOf('stuns:') === 0);
+  const turn = H.iceServers.filter((u) => u.indexOf('turn:') === 0 || u.indexOf('turns:') === 0);
+  if (stun.length) servers.push({urls: stun});
+  if (turn.length) servers.push({urls: turn, username: H.clientId, credential: H.token});
+  return {iceServers: servers, iceTransportPolicy: relay ? 'relay' : 'all', sdpSemantics: 'unified-plan'};
+};
+
+H.send = (frame) => { H.ws.send(JSON.stringify(frame)); };
+
+H.attachTrack = (track, stream) => {
+  const el = document.createElement('video');
+  el.autoplay = true;
+  el.muted = true;
+  el.playsInline = true;
+  el.srcObject = stream;
+  document.getElementById('videos').appendChild(el);
+  const entry = {kind: track.kind, el: el, frames: 0, lastFrameAt: 0};
+  if (el.requestVideoFrameCallback) {
+    const cb = () => {
+      entry.frames++;
+      entry.lastFrameAt = performance.now();
+      el.requestVideoFrameCallback(cb);
+    };
+    el.requestVideoFrameCallback(cb);
+  } else {
+    setInterval(() => {
+      try { entry.frames = el.getVideoPlaybackQuality().totalVideoFrames; } catch (e) {}
+    }, 200);
+  }
+  el.play().catch(() => {});
+  H.videos[track.id] = entry;
+  H.events.push({type: 'track', kind: track.kind});
+};
+
+H.newPc = async (relay) => {
+  const pc = new RTCPeerConnection(H.iceConfig(relay));
+  H.pc = pc;
+  pc.onicecandidate = (e) => {
+    const c = e.candidate;
+    if (!c || !c.candidate) return;
+    H.send({type: 'call_ice', call_id: H.lastCallId,
+            candidate: {candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex}});
+  };
+  pc.ontrack = (e) => {
+    const stream = (e.streams && e.streams[0]) ? e.streams[0] : new MediaStream([e.track]);
+    H.attachTrack(e.track, stream);
+  };
+  pc.onconnectionstatechange = () => {
+    H.pcStates.push(pc.connectionState);
+    H.events.push({type: 'pc_state', state: pc.connectionState});
+  };
+  return true;
+};
+
+H.onIce = async (f) => {
+  const c = f.candidate;
+  if (!c || !c.candidate) return;
+  if (!H.pc || !H.pc.remoteDescription) { H.queued.push(c); return; }
+  try { await H.pc.addIceCandidate(c); } catch (e) { H.events.push({type: 'ice_err', err: String(e)}); }
+};
+
+H.flushQueued = async () => {
+  const list = H.queued;
+  H.queued = [];
+  for (const c of list) {
+    try { await H.pc.addIceCandidate(c); } catch (e) {}
+  }
+};
+
+H.onOffer = async (f) => {
+  H.lastCallId = f.call_id;
+  H.offerSeen = {video: !!f.video, mVideo: /m=video/.test(f.sdp || ''), from: f.from};
+  H.events.push({type: 'call_offer', video: !!f.video, mVideo: H.offerSeen.mVideo});
+  const wantVideo = !!H.cfg.video;
+  await H.newPc(!!H.cfg.relay);
+  H.localStream = await navigator.mediaDevices.getUserMedia({audio: true, video: wantVideo});
+  for (const t of H.localStream.getTracks()) H.pc.addTrack(t, H.localStream);
+  await H.pc.setRemoteDescription({type: 'offer', sdp: f.sdp});
+  await H.flushQueued();
+  const answer = await H.pc.createAnswer();
+  await H.pc.setLocalDescription(answer);
+  const hasVideoTrack = H.localStream.getVideoTracks().length > 0;
+  const frame = {type: 'call_answer', call_id: f.call_id, sdp: answer.sdp};
+  if (wantVideo && hasVideoTrack) frame.video = true;
+  H.answerSent = {video: !!frame.video, mVideo: /m=video/.test(answer.sdp || '')};
+  H.send(frame);
+  H.events.push({type: 'call_answer_sent', video: !!frame.video, mVideo: H.answerSent.mVideo});
+};
+
+H.onAnswer = async (f) => {
+  H.answerSeen = {video: !!f.video, mVideo: /m=video/.test(f.sdp || '')};
+  H.events.push({type: 'call_answer', video: H.answerSeen.video, mVideo: H.answerSeen.mVideo});
+  if (!H.pc) return;
+  await H.pc.setRemoteDescription({type: 'answer', sdp: f.sdp});
+  await H.flushQueued();
+};
+
+H.onFrame = async (f) => {
+  if (f.type === 'call_offer') { await H.onOffer(f); return; }
+  if (f.type === 'call_answer') { await H.onAnswer(f); return; }
+  if (f.type === 'call_ice') { await H.onIce(f); return; }
+  if (f.type === 'call_end') { H.events.push({type: 'call_end', reason: f.reason}); return; }
+  if (f.type === 'call_reject') { H.events.push({type: 'call_reject'}); return; }
+};
+
+H.reset = () => {
+  for (const k in H.videos) {
+    try { H.videos[k].el.pause(); H.videos[k].el.srcObject = null; H.videos[k].el.remove(); } catch (e) {}
+  }
+  H.videos = {};
+  if (H.pc) { try { H.pc.close(); } catch (e) {} H.pc = null; }
+  if (H.localStream) {
+    for (const t of H.localStream.getTracks()) { try { t.stop(); } catch (e) {} }
+    H.localStream = null;
+  }
+  H.events = [];
+  H.queued = [];
+  H.pcStates = [];
+  H.lastCallId = null;
+  H.offerSeen = null;
+  H.answerSeen = null;
+  H.answerSent = null;
+  H.offerSent = null;
+  return true;
+};
+
+// Готовность отвечать на входящий call_offer (callee).
+H.prepareCallee = (opts) => {
+  const o = opts || {};
+  H.cfg = {video: o.video === undefined ? true : !!o.video, relay: !!o.relay};
+  H.reset();
+  return {video: H.cfg.video, relay: H.cfg.relay};
+};
+
+// Исходящий звонок от Chrome (caller).
+H.call = async (opts) => {
+  const o = opts || {};
+  const to = o.to || 'alice';
+  const video = o.video === undefined ? true : !!o.video;
+  const relay = !!o.relay;
+  H.reset();
+  H.cfg = {video: video, relay: relay};
+  H.lastCallId = 'c-chrome-' + Date.now();
+  await H.newPc(relay);
+  H.localStream = await navigator.mediaDevices.getUserMedia({audio: true, video: video});
+  for (const t of H.localStream.getTracks()) H.pc.addTrack(t, H.localStream);
+  const offer = await H.pc.createOffer();
+  await H.pc.setLocalDescription(offer);
+  const frame = {type: 'call_offer', call_id: H.lastCallId, to: to, sdp: offer.sdp};
+  if (video) frame.video = true;
+  H.offerSent = {video: video, mVideo: /m=video/.test(offer.sdp || '')};
+  H.send(frame);
+  return {call_id: H.lastCallId, video: H.offerSent.video, mVideo: H.offerSent.mVideo};
+};
+
+H.stats = async () => {
+  if (!H.pc) return {error: 'no pc'};
+  const out = {
+    connectionState: H.pc.connectionState,
+    iceConnectionState: H.pc.iceConnectionState,
+    inbound: {}, outbound: {}, pair: null, ts: performance.now(),
+  };
+  const reports = await H.pc.getStats();
+  const byId = {};
+  reports.forEach((r) => { byId[r.id] = r; });
+  reports.forEach((r) => {
+    if (r.type === 'inbound-rtp') {
+      const k = r.kind || r.mediaType;
+      out.inbound[k] = {bytes: r.bytesReceived || 0, packets: r.packetsReceived || 0,
+                        frames: r.framesDecoded || 0, w: r.frameWidth || 0, h: r.frameHeight || 0};
+    } else if (r.type === 'outbound-rtp') {
+      const k = r.kind || r.mediaType;
+      out.outbound[k] = {bytes: r.bytesSent || 0, packets: r.packetsSent || 0,
+                         frames: r.framesEncoded || 0, w: r.frameWidth || 0, h: r.frameHeight || 0};
+    } else if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.selected || r.nominated)) {
+      const l = byId[r.localCandidateId] || {};
+      const rem = byId[r.remoteCandidateId] || {};
+      out.pair = {local: l.candidateType, remote: rem.candidateType,
+                  bytesSent: r.bytesSent || 0, bytesReceived: r.bytesReceived || 0};
+    }
+  });
+  return out;
+};
+
+H.frames = () => {
+  const out = [];
+  for (const id in H.videos) {
+    const v = H.videos[id];
+    out.push({id: id, kind: v.kind, frames: v.frames, width: v.el.videoWidth, height: v.el.videoHeight,
+              readyState: v.el.readyState, paused: v.el.paused});
+  }
+  return out;
+};
+
+H.snapshot = () => ({
+  clientId: H.clientId,
+  events: H.events,
+  offerSeen: H.offerSeen,
+  answerSeen: H.answerSeen,
+  answerSent: H.answerSent,
+  offerSent: H.offerSent,
+  frames: H.frames(),
+  pcStates: H.pcStates,
+  pcConnection: H.pc ? H.pc.connectionState : null,
+});
+
+H.setLocalVideo = (enabled) => {
+  if (!H.localStream) return {error: 'no stream'};
+  for (const t of H.localStream.getVideoTracks()) t.enabled = !!enabled;
+  return {enabled: !!enabled, tracks: H.localStream.getVideoTracks().length};
+};
+
+H.end = () => {
+  if (H.lastCallId && H.ws && H.ws.readyState === 1) {
+    H.send({type: 'call_end', call_id: H.lastCallId, reason: 'hangup'});
+  }
+  return true;
+};
+
+// Диагностика сбора кандидатов (проверка STUN/TURN): кандидаты + ошибки.
+H.debugGather = async (opts) => {
+  const o = opts || {};
+  const relay = o.relay === undefined ? true : !!o.relay;
+  const pc = new RTCPeerConnection(H.iceConfig(relay));
+  const cands = [];
+  const errs = [];
+  pc.onicecandidate = (e) => { if (e.candidate && e.candidate.candidate) cands.push(e.candidate.candidate); };
+  pc.onicecandidateerror = (e) => { errs.push({code: e.errorCode, text: e.errorText, url: e.url}); };
+  pc.createDataChannel('x');
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await new Promise((r) => setTimeout(r, o.wait || 6000));
+  pc.close();
+  return {cands: cands, errs: errs, cfg: H.iceConfig(relay)};
+};
+
+window.harness = H;
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+# Артефакты прогонов стенда: медиа-файлы сервера, логи, профили Chrome.
+media/
+*.log
+chrome-profile*/
+node_modules/

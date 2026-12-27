@@ -1,0 +1,4 @@
+[
+  {"client_id": "alice", "secret": "alice-secret-vv"},
+  {"client_id": "bob", "secret": "bob-secret-vv"}
+]

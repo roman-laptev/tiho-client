@@ -1,0 +1,38 @@
+{
+  "listen_addr": ":18080",
+  "redis_addr": "127.0.0.1:6399",
+  "users_file": "users.json",
+  "chats_file": "chats.json",
+  "profiles_file": "profiles.json",
+  "groups_file": "groups.json",
+  "rate_limit": {
+    "MsgPerSec": 10, "MsgBurst": 20,
+    "AckPerSec": 20, "AckBurst": 50,
+    "ReadPerSec": 5, "ReadBurst": 10,
+    "ReactionPerSec": 2, "ReactionBurst": 4,
+    "PresencePerSec": 2, "PresenceBurst": 5,
+    "CallPerSec": 10, "CallBurst": 20,
+    "PreAuthConnsPerMin": 200, "PreAuthBurst": 50,
+    "MaxUnauthSocketsPerIP": 20,
+    "MaxTotalConns": 128,
+    "MaxFrameBytes": 524288
+  },
+  "turn": {
+    "enabled": true,
+    "listen_addr": ":13478",
+    "public_ip": "",
+    "relay_port_range": "50000-50500",
+    "realm": "tiho.local",
+    "allow_private_peers": true,
+    "urls": []
+  },
+  "media": {
+    "root": "/tmp/vv/media",
+    "ttl_hours": 1,
+    "max_file_size_mb": 8,
+    "quota_mb": 32,
+    "rate_per_min": 60,
+    "cleanup_interval_min": 600,
+    "avatars_root": "/tmp/vv/media/avatars"
+  }
+}
