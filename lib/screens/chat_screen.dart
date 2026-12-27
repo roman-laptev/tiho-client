@@ -61,7 +61,9 @@ const _darkMsgBg = Color(0xFF2C2C2C);
 const _darkMsgText = Color(0xFFF5F5F5);
 const _darkTime = Color(0xFF8A8A8E);
 const _darkPreview = Color(0xFF8A8A8E);
-const _darkCheck = Color(0xFF40E6C5);
+// Акцент тёмной темы (#3D8E9A) — как colorScheme.primary в main.dart:
+// галочки статусов сообщений и ссылки в тексте.
+const _darkCheck = Color(0xFF3D8E9A);
 const _darkReactionOwn = Color(0xFF50D4C3);
 const _darkReactionOther = Color(0xFF254949);
 

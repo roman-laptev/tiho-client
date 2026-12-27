@@ -33,7 +33,8 @@ class LinkPreviewCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final titleColor = isDark ? Colors.white : Colors.black87;
     final subColor = isDark ? Colors.white70 : Colors.black54;
-    final siteColor = isDark ? const Color(0xFF40E6C5) : Colors.blue;
+    // Акцент тёмной темы (#3D8E9A) — как colorScheme.primary в main.dart.
+    final siteColor = isDark ? const Color(0xFF3D8E9A) : Colors.blue;
     // Цвет вертикальной линии цитаты — как у reply-блока.
     final quoteColor = isDark ? const Color(0xFF8A8A8E) : Colors.black54;
 

@@ -131,7 +131,16 @@ class MessengerApp extends ConsumerWidget {
       scaffoldBackgroundColor: const Color(0xFF212121),
       colorScheme: const ColorScheme.dark(
         surface: Color(0xFF212121),
-        primary: Color(0xFF40E6C5),
+        // Акцент тёмной темы (приглушённый бирюзовый #3D8E9A): кнопка
+        // отправки, галочки статусов, ссылки и прочие элементы primary.
+        primary: Color(0xFF3D8E9A),
+        // Активные сегменты/чипы в настройках («Размер шрифта», «Качество
+        // фото», «Хранение истории») M3 красит из secondaryContainer, а не
+        // из primary. Без явного значения там остаётся дефолтный
+        // secondary тёмной схемы #03dac6 (яркий бирюзовый).
+        secondary: Color(0xFF3D8E9A),
+        secondaryContainer: Color(0xFF3D8E9A),
+        onSecondaryContainer: Colors.black,
       ),
       appBarTheme: _appBarTheme(fontFactor),
     );

@@ -9,13 +9,16 @@ class ThemeNotifier extends Notifier<ThemeMode> {
   ThemeMode build() {
     // Асинхронная загрузка из prefs — обновит state после.
     _load();
-    return ThemeMode.light;
+    // Тёмная тема — по умолчанию (в том числе при первой установке):
+    // отдаём её сразу, без мигания светлой темой до ответа prefs.
+    return ThemeMode.dark;
   }
 
   Future<void> _load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final dark = prefs.getBool(_kThemeKey) ?? false;
+      // Нет сохранённого выбора (первый запуск) → тёмная тема.
+      final dark = prefs.getBool(_kThemeKey) ?? true;
       state = dark ? ThemeMode.dark : ThemeMode.light;
     } catch (_) {}
   }
@@ -35,5 +38,6 @@ class ThemeNotifier extends Notifier<ThemeMode> {
   bool get isDark => state == ThemeMode.dark;
 }
 
-final themeProvider =
-    NotifierProvider<ThemeNotifier, ThemeMode>(ThemeNotifier.new);
+final themeProvider = NotifierProvider<ThemeNotifier, ThemeMode>(
+  ThemeNotifier.new,
+);

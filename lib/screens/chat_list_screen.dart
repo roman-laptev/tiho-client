@@ -49,7 +49,8 @@ final readHwmProvider = StreamProvider.family<List<ReadHwmData>, String>((
 const _darkBg = Color(0xFF212121);
 const _darkName = Color(0xFFF5F5F5);
 const _darkPreview = Color(0xFF8A8A8E);
-const _darkTyping = Color(0xFF40E6C5);
+// Акцент тёмной темы (#3D8E9A) — как colorScheme.primary в main.dart.
+const _darkTyping = Color(0xFF3D8E9A);
 
 class ChatListScreen extends ConsumerStatefulWidget {
   const ChatListScreen({super.key});
@@ -362,7 +363,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
             child: unread > 0
                 ? Container(
                     decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF40E6C5) : Colors.blue,
+                      color: isDark ? const Color(0xFF3D8E9A) : Colors.blue,
                       shape: BoxShape.circle,
                     ),
                     alignment: Alignment.center,
