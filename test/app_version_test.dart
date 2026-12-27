@@ -5,7 +5,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:messenger_client/providers/app_version_provider.dart';
 import 'package:messenger_client/services/app_version.dart';
 
-/// Тесты подписи версии клиента (строка под «Настройками» в списке чатов).
+/// Тесты подписи версии клиента (строка в меню «три точки» списка чатов).
 void main() {
   test('полная подпись: версия, сборка и режим', () {
     expect(

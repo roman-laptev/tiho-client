@@ -11,7 +11,7 @@ final packageInfoLoaderProvider = Provider<Future<PackageInfo> Function()>(
   (ref) => PackageInfo.fromPlatform,
 );
 
-/// Подпись версии клиента для строки «Настройки» в списке чатов:
+/// Подпись версии клиента для меню «три точки» в списке чатов:
 /// «ver. 1.2.1 (4) release».
 ///
 /// Версия и номер сборки читаются из самого артефакта (Android:

@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/database.dart';
-import '../providers/app_version_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/data_providers.dart';
 import '../providers/notifications_provider.dart';
@@ -17,6 +16,7 @@ import '../providers/unread_provider.dart';
 import '../services/server_config.dart';
 import '../services/video_thumb.dart';
 import '../widgets/avatar_metrics.dart';
+import '../widgets/chats_app_bar.dart';
 import '../widgets/group_avatar.dart';
 import '../widgets/typing_text.dart';
 import '../widgets/user_avatar.dart';
@@ -129,123 +129,26 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
 
     return Scaffold(
       backgroundColor: isDark ? _darkBg : null,
-      appBar: AppBar(
-        // Заголовок: «display_name (client_id):» с фоллбеком на «client_id:».
-        // Длинное имя обрезаем многоточием — кнопки профиля и логаута
-        // в actions должны оставаться видимыми при любой длине.
-        // Вторая строка — адрес сервера (мелким шрифтом).
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              _titleText(profiles, myId),
-              style: const TextStyle(fontSize: 28),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            Text(
-              server,
-              style: TextStyle(
-                fontSize: 14,
-                color: isDark ? _darkPreview : null,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
-        backgroundColor: isDark ? _darkBg : null,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.edit, size: 28),
-            tooltip: 'Профиль',
-            onPressed: () {
-              Navigator.of(
-                context,
-              ).push(MaterialPageRoute(builder: (_) => const ProfileScreen()));
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.logout, size: 28),
-            onPressed: () => ref.read(authProvider.notifier).logout(),
-          ),
-        ],
+      appBar: ChatsAppBar(
+        title: _titleText(profiles, myId),
+        server: server,
+        onProfile: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const ProfileScreen())),
+        onSettings: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const SettingsScreen())),
+        onLogout: () => _confirmLogout(context),
       ),
       body: chats.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => Center(child: Text('Ошибка: $e')),
         data: (list) {
           return ListView.builder(
-            itemCount: list.length + 1,
+            // «Настройки» с версией клиента переехали в меню «три точки»
+            // (см. chats_app_bar.dart) — в списке остались только чаты.
+            itemCount: list.length,
             itemBuilder: (context, i) {
-              if (i == list.length) {
-                // Строка «Настройки» повторяет геометрию строк чатов: слева
-                // круглая иконка диаметром с аватарку, справа имя 28 и
-                // подпись версии 20 (стиль превью сообщения). ListTile не
-                // подходит: он режет leading по высоте (48 px на Linux /
-                // 56 px на Android), и шестерёнка не растёт со шрифтом
-                // (см. avatar_metrics).
-                final settingsDiameter = avatarDiameterFor(context, const [
-                  28,
-                  20,
-                ]);
-                // Версия клиента: пока провайдер грузится — пустая строка,
-                // высота строки от этого не прыгает (текст той же высоты).
-                final versionLabel = ref.watch(appVersionProvider).value ?? '';
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Divider(height: 1),
-                    InkWell(
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const SettingsScreen(),
-                          ),
-                        );
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 8,
-                        ),
-                        child: Row(
-                          children: [
-                            _SettingsIcon(
-                              diameter: settingsDiameter,
-                              isDark: isDark,
-                            ),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    'Настройки',
-                                    style: nameStyle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    versionLabel,
-                                    style: previewStyle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              }
-
               final chat = list[i];
               final group = isGroupChat(chat);
               final opponent = opponentId(chat, myId);
@@ -387,6 +290,38 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
     final name = profiles[myId]?.displayName.trim() ?? '';
     if (name.isEmpty) return '$myId:';
     return '$name ($myId):';
+  }
+
+  /// Подтверждение выхода из аккаунта.
+  ///
+  /// «Выход» теперь в меню «три точки» рядом с обычными пунктами, поэтому
+  /// случайный тап не должен сразу выкидывать из аккаунта: спрашиваем
+  /// подтверждение и только потом выходим.
+  Future<void> _confirmLogout(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Выйти из аккаунта?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            // Выход необратим для сессии — выделяем цветом ошибки, как
+            // пункт «Выход» в меню.
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            child: const Text('Выйти'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await ref.read(authProvider.notifier).logout();
   }
 
   /// Правая колонка: время последнего сообщения сверху,
@@ -689,30 +624,6 @@ class OnlineDot extends StatelessWidget {
         color: Colors.green,
         shape: BoxShape.circle,
       ),
-    );
-  }
-}
-
-/// Круглая «аватарка» строки «Настройки»: нейтральный серый круг с белой
-/// шестерёнкой. Диаметр совпадает с аватарками чатов и повторяет масштаб
-/// шрифта из Настроек (см. avatar_metrics).
-class _SettingsIcon extends StatelessWidget {
-  const _SettingsIcon({required this.diameter, required this.isDark});
-
-  final double diameter;
-  final bool isDark;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: diameter,
-      height: diameter,
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF616161) : const Color(0xFF757575),
-        shape: BoxShape.circle,
-      ),
-      alignment: Alignment.center,
-      child: Icon(Icons.settings, size: diameter * 0.55, color: Colors.white),
     );
   }
 }
