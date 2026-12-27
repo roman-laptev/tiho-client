@@ -35,6 +35,17 @@ const Duration kCallStatsInterval = Duration(seconds: 2);
 /// чуть позже (диапазон 300–500 мс, см. `CallService.connectionPathDelay`).
 const Duration kConnectionPathDelay = Duration(milliseconds: 400);
 
+/// Интервал опроса счётчиков кадров видео в соединённом видеозвонке (детект
+/// «камера не даёт кадров» / «видео собеседника не приходит»).
+const Duration kVideoWatchInterval = Duration(seconds: 1);
+
+/// Сколько счётчики кадров видео могут не расти, прежде чем считать, что
+/// видео нет: своя камера → «Камера недоступна» (видео выключаем, звонок
+/// продолжается без него), видео собеседника → заглушка «Видео собеседника
+/// недоступно». Камера, занятая другим приложением (V4L2 эксклюзивен),
+/// отдаёт трек без кадров — именно этот случай ловит таймаут.
+const Duration kNoVideoFramesTimeout = Duration(seconds: 5);
+
 /// Направление камеры: фронтальная (по умолчанию) —
 /// `CallSnapshot.cameraFacing`.
 const String kCameraUser = 'user';
@@ -92,6 +103,8 @@ class CallSnapshot {
     this.cameraFacing = kCameraUser,
     this.localVideoActive = false,
     this.remoteVideoActive = false,
+    this.localVideoBlocked = false,
+    this.remoteVideoBlocked = false,
     this.connectionPath,
   });
 
@@ -140,6 +153,15 @@ class CallSnapshot {
   /// Удалённый видео-трек получен — есть видео собеседника.
   final bool remoteVideoActive;
 
+  /// Своя камера не даёт кадров (занята/сломана): видео выключено
+  /// ([videoEnabled] = false), звонок продолжается, в UI — уведомление
+  /// «Камера недоступна». Тип звонка ([videoCall]) не меняется.
+  final bool localVideoBlocked;
+
+  /// Видео собеседника не приходит (кадры не декодируются): в UI заглушка и
+  /// уведомление «Видео собеседника недоступно», звонок продолжается.
+  final bool remoteVideoBlocked;
+
   /// Путь медиа звонка (P2P или через TURN-релей) — определяется по
   /// `getStats()` после входа в `connected`; null — ещё неизвестен.
   final CallConnectionPath? connectionPath;
@@ -166,6 +188,8 @@ class CallSnapshot {
       other.cameraFacing == cameraFacing &&
       other.localVideoActive == localVideoActive &&
       other.remoteVideoActive == remoteVideoActive &&
+      other.localVideoBlocked == localVideoBlocked &&
+      other.remoteVideoBlocked == remoteVideoBlocked &&
       other.connectionPath == connectionPath;
 
   @override
@@ -183,6 +207,8 @@ class CallSnapshot {
     cameraFacing,
     localVideoActive,
     remoteVideoActive,
+    localVideoBlocked,
+    remoteVideoBlocked,
     connectionPath,
   );
 
@@ -192,6 +218,7 @@ class CallSnapshot {
       'incoming=$incoming, reason=$endReason, muted=$muted, '
       'speaker=$speakerOn, video=$videoCall/$videoEnabled/$cameraFacing, '
       'videoActive=$localVideoActive/$remoteVideoActive, '
+      'videoBlocked=$localVideoBlocked/$remoteVideoBlocked, '
       'path=${connectionPath?.label})';
 }
 
@@ -400,6 +427,96 @@ num? _num(Object? v) {
   return null;
 }
 
+/// Снимок WebRTC-статистики видео звонка: сколько кадров реально ушло в сеть
+/// (своя камера) и сколько декодировано (видео собеседника). Источник —
+/// `getStats()` (`outbound-rtp`/`inbound-rtp` с `kind == 'video'`).
+///
+/// Нужен для детекта «видео нет» ([CallService.noVideoFramesTimeout]): камера,
+/// занятая другим приложением, отдаёт трек без кадров — счётчики стоят.
+class CallVideoStats {
+  const CallVideoStats({
+    this.framesSent,
+    this.framesEncoded,
+    this.framesReceived,
+    this.framesDecoded,
+    this.bytesSent = 0,
+    this.bytesReceived = 0,
+  });
+
+  /// Кадры своего видео: отправлено / закодировано. Платформы отдают разный
+  /// набор счётчиков; null — счётчика нет.
+  final int? framesSent;
+  final int? framesEncoded;
+
+  /// Кадры видео собеседника: получено / декодировано; null — счётчика нет.
+  final int? framesReceived;
+  final int? framesDecoded;
+
+  /// Байты видео — фолбэк для платформ, которые не считают кадры.
+  final int bytesSent;
+  final int bytesReceived;
+
+  /// Метрика «своё видео идёт»: кадры, а если платформа их не считает — байты.
+  /// Растёт, пока камера даёт картинку; стоит на месте — кадров нет.
+  int get outboundProgress => _maxOf(framesSent, framesEncoded) ?? bytesSent;
+
+  /// Метрика «видео собеседника идёт»: кадры, иначе — байты.
+  int get inboundProgress =>
+      _maxOf(framesReceived, framesDecoded) ?? bytesReceived;
+
+  @override
+  String toString() =>
+      'CallVideoStats(out(frames=${framesSent ?? framesEncoded ?? '-'} '
+      'bytes=$bytesSent) in(frames=${framesReceived ?? framesDecoded ?? '-'} '
+      'bytes=$bytesReceived))';
+}
+
+/// Максимум из двух необязательных счётчиков (null — счётчика нет).
+int? _maxOf(int? a, int? b) {
+  if (a == null) return b;
+  if (b == null) return a;
+  return a >= b ? a : b;
+}
+
+/// Разбор отчётов `getStats()` в [CallVideoStats] (только видео: аудио-отчёты
+/// пропускаем). null — видео-отчётов нет (аудиозвонок или соединение ещё не
+/// поднято).
+CallVideoStats? parseVideoStats(Iterable<webrtc.StatsReport> reports) {
+  num? framesSent, framesEncoded, framesReceived, framesDecoded;
+  num? bytesSent, bytesReceived;
+  var seen = false;
+  for (final r in reports) {
+    final v = r.values;
+    if (!_isVideoReport(v)) continue;
+    if (r.type == 'outbound-rtp') {
+      seen = true;
+      framesSent = _num(v['framesSent']) ?? framesSent;
+      framesEncoded = _num(v['framesEncoded']) ?? framesEncoded;
+      bytesSent = _num(v['bytesSent']) ?? bytesSent;
+    } else if (r.type == 'inbound-rtp') {
+      seen = true;
+      framesReceived = _num(v['framesReceived']) ?? framesReceived;
+      framesDecoded = _num(v['framesDecoded']) ?? framesDecoded;
+      bytesReceived = _num(v['bytesReceived']) ?? bytesReceived;
+    }
+  }
+  if (!seen) return null;
+  return CallVideoStats(
+    framesSent: framesSent?.toInt(),
+    framesEncoded: framesEncoded?.toInt(),
+    framesReceived: framesReceived?.toInt(),
+    framesDecoded: framesDecoded?.toInt(),
+    bytesSent: (bytesSent ?? 0).toInt(),
+    bytesReceived: (bytesReceived ?? 0).toInt(),
+  );
+}
+
+/// Видео-отчёт ли это (`kind`/`mediaType == 'video'`).
+bool _isVideoReport(Map<dynamic, dynamic> values) {
+  final kind = values['kind'] ?? values['mediaType'];
+  return kind == 'video';
+}
+
 /// Путь медиа активного звонка по выбранной паре ICE-кандидатов: напрямую
 /// (P2P) или через TURN-релей (`relay` хотя бы с одной стороны).
 class CallConnectionPath {
@@ -562,6 +679,12 @@ abstract class CallRtc {
   /// null — соединения нет, выбранной пары ещё нет или платформа
   /// статистику не отдала; ошибки платформы наружу не выпускаем.
   Future<CallConnectionPath?> connectionPath();
+
+  /// Счётчики кадров видео (`getStats()`) — для детекта «видео реально нет»
+  /// (`CallService.noVideoFramesTimeout`). null — соединения нет, видео-отчётов
+  /// нет или платформа статистику не отдала; ошибки платформы наружу не
+  /// выпускаем.
+  Future<CallVideoStats?> videoStats();
 }
 
 /// Реализация [CallRtc] поверх flutter_webrtc.
@@ -857,6 +980,20 @@ class FlutterCallRtc implements CallRtc {
   }
 
   @override
+  Future<CallVideoStats?> videoStats() async {
+    final pc = _pc;
+    if (pc == null) return null;
+    try {
+      final reports = await pc.getStats();
+      return parseVideoStats(reports);
+    } catch (_) {
+      // Платформа не умеет getStats — судить о кадрах не можем (детект
+      // «видео нет» просто молчит).
+      return null;
+    }
+  }
+
+  @override
   Future<void> setMicrophoneMuted(bool muted) async {
     // Трек: `enabled=false` прекращает отправку голоса на всех платформах
     // (включая Linux, где микшер устройства плагин не умеет глушить).
@@ -978,6 +1115,8 @@ class CallService {
     this.connectTimeout = kCallConnectTimeout,
     this.statsInterval = kCallStatsInterval,
     this.connectionPathDelay = kConnectionPathDelay,
+    this.videoWatchInterval = kVideoWatchInterval,
+    this.noVideoFramesTimeout = kNoVideoFramesTimeout,
     this.onStats,
   }) : _send = send,
        _createRtc = createRtc,
@@ -994,6 +1133,15 @@ class CallService {
 
   /// Задержка определения пути медиа (P2P/Relay) после входа в `connected`.
   final Duration connectionPathDelay;
+
+  /// Интервал опроса счётчиков кадров видео (детект «видео нет»); в тестах
+  /// уменьшается, как и [connectionPathDelay].
+  final Duration videoWatchInterval;
+
+  /// Сколько счётчики кадров видео могут не расти, прежде чем считать, что
+  /// видео нет: своя камера → [CallSnapshot.localVideoBlocked], видео
+  /// собеседника → [CallSnapshot.remoteVideoBlocked].
+  final Duration noVideoFramesTimeout;
 
   /// Колбэк диагностики звука: строка `[call][stats] ...` раз в
   /// [statsInterval], пока звонок в `connected`. Задаётся только в
@@ -1020,6 +1168,8 @@ class CallService {
   String _cameraFacing = kCameraUser;
   bool _localVideoActive = false;
   bool _remoteVideoActive = false;
+  bool _localVideoBlocked = false;
+  bool _remoteVideoBlocked = false;
 
   /// Путь медиа (P2P/Relay) активного звонка; null — ещё не определён
   /// (или звонка нет).
@@ -1042,6 +1192,17 @@ class CallService {
 
   /// Таймер однократного определения пути медиа после входа в `connected`.
   Timer? _pathTimer;
+
+  /// Таймер детекта «видео нет» (опрос счётчиков кадров видео).
+  Timer? _videoWatchTimer;
+
+  /// Последние увиденные метрики кадров: своё видео и видео собеседника.
+  int _ownVideoProgress = 0;
+  int _remoteVideoProgress = 0;
+
+  /// Когда метрики кадров последний раз росли (или детект перезапускался).
+  DateTime? _ownVideoProgressAt;
+  DateTime? _remoteVideoProgressAt;
 
   /// Удалённое описание установлено — можно применять ICE-кандидаты.
   bool _remoteDescriptionSet = false;
@@ -1077,6 +1238,12 @@ class CallService {
   /// Путь медиа активного звонка (P2P/Relay); null — ещё не определён.
   CallConnectionPath? get connectionPath => _connectionPath;
 
+  /// Своя камера не даёт кадров: видео выключено, звонок продолжается.
+  bool get localVideoBlocked => _localVideoBlocked;
+
+  /// Видео собеседника не приходит (в UI — заглушка и уведомление).
+  bool get remoteVideoBlocked => _remoteVideoBlocked;
+
   /// Рендерер локального превью камеры (для `RTCVideoView` в UI); null —
   /// видео не запускалось.
   webrtc.RTCVideoRenderer? get localRenderer => _rtc?.localRenderer;
@@ -1100,6 +1267,8 @@ class CallService {
     cameraFacing: _cameraFacing,
     localVideoActive: _localVideoActive,
     remoteVideoActive: _remoteVideoActive,
+    localVideoBlocked: _localVideoBlocked,
+    remoteVideoBlocked: _remoteVideoBlocked,
     connectionPath: _connectionPath,
   );
 
@@ -1330,6 +1499,13 @@ class CallService {
   Future<void> setVideoEnabled(bool enabled) async {
     if (!_isBusy || !_videoCall) return;
     _videoEnabled = enabled;
+    if (enabled) {
+      // Камеру включили заново (в т.ч. после «Камера недоступна»): снимаем
+      // уведомление и даём детекту полный срок — пусть проверит, идут ли кадры.
+      _localVideoBlocked = false;
+      _ownVideoProgress = 0;
+      _ownVideoProgressAt = DateTime.now();
+    }
     _emit();
     final rtc = _rtc;
     if (rtc == null) return;
@@ -1395,6 +1571,8 @@ class CallService {
     _cameraFacing = kCameraUser;
     _localVideoActive = false;
     _remoteVideoActive = false;
+    _localVideoBlocked = false;
+    _remoteVideoBlocked = false;
     _connectionPath = null;
     _pendingOfferSdp = null;
     _pendingOfferVideo = false;
@@ -1424,6 +1602,12 @@ class CallService {
     _cameraFacing = kCameraUser;
     _localVideoActive = false;
     _remoteVideoActive = false;
+    _localVideoBlocked = false;
+    _remoteVideoBlocked = false;
+    _ownVideoProgress = 0;
+    _remoteVideoProgress = 0;
+    _ownVideoProgressAt = null;
+    _remoteVideoProgressAt = null;
     _connectionPath = null;
     _pendingOfferSdp = null;
     _pendingOfferVideo = false;
@@ -1511,6 +1695,9 @@ class CallService {
       // Путь медиа (P2P/Relay): ICE-пара выбирается не мгновенно — спросим
       // getStats() с задержкой и покажем/залогируем результат.
       _armConnectionPath();
+      // Детект «видео нет»: камера без кадров → выключаем своё видео, видео
+      // собеседника без кадров → заглушка (звонок продолжается).
+      _armVideoWatch();
       return;
     }
     // failed/closed — соединения больше нет, звонок завершаем.
@@ -1557,6 +1744,117 @@ class CallService {
     _timeoutTimer = null;
   }
 
+  /// Запуск детекта «видео нет» (только для соединённого видеозвонка): раз в
+  /// [videoWatchInterval] опрашиваем счётчики кадров видео.
+  void _armVideoWatch() {
+    _videoWatchTimer?.cancel();
+    _videoWatchTimer = null;
+    final now = DateTime.now();
+    _ownVideoProgress = 0;
+    _remoteVideoProgress = 0;
+    _ownVideoProgressAt = now;
+    _remoteVideoProgressAt = now;
+    if (!_videoCall) return;
+    _videoWatchTimer = Timer.periodic(videoWatchInterval, (_) {
+      unawaited(_pollVideoStats());
+    });
+  }
+
+  /// Один опрос счётчиков кадров видео: если они не растут дольше
+  /// [noVideoFramesTimeout], своя камера считается недоступной (видео
+  /// выключаем), а видео собеседника — отсутствующим (заглушка в UI).
+  /// Звонок при этом не завершается.
+  Future<void> _pollVideoStats() async {
+    final rtc = _rtc;
+    if (rtc == null || _state != CallState.connected) return;
+    if (!_videoCall) {
+      // Видеозвонок деградировал до аудио — детект больше не нужен.
+      _videoWatchTimer?.cancel();
+      _videoWatchTimer = null;
+      return;
+    }
+    CallVideoStats? stats;
+    try {
+      stats = await rtc.videoStats();
+    } catch (_) {
+      stats = null;
+    }
+    // Пока ждали getStats(), звонок мог завершиться (или начаться новый).
+    if (stats == null ||
+        _state != CallState.connected ||
+        !identical(rtc, _rtc)) {
+      return;
+    }
+    final now = DateTime.now();
+
+    // --- своя камера: кадры не растут → «Камера недоступна» ---
+    if (_videoEnabled) {
+      final progress = stats.outboundProgress;
+      if (progress > _ownVideoProgress) {
+        _ownVideoProgress = progress;
+        _ownVideoProgressAt = now;
+      } else if (now.difference(_ownVideoProgressAt ?? now) >=
+          noVideoFramesTimeout) {
+        await _blockLocalVideo(rtc);
+        return; // снимок уже отправлен, собеседника оценим на следующем опросе
+      }
+    } else {
+      // Камера выключена кнопкой (или уже деградировали) — не судим.
+      _ownVideoProgressAt = now;
+    }
+
+    // --- видео собеседника: кадры не растут → «Видео собеседника
+    // недоступно» ---
+    if (_remoteVideoActive || _remoteVideoBlocked) {
+      final progress = stats.inboundProgress;
+      if (progress > _remoteVideoProgress) {
+        _remoteVideoProgress = progress;
+        _remoteVideoProgressAt = now;
+        if (_remoteVideoBlocked) {
+          // Кадры снова пошли — возвращаем видео собеседника.
+          _remoteVideoBlocked = false;
+          _remoteVideoActive = true;
+          _emit();
+        }
+      } else if (!_remoteVideoBlocked &&
+          now.difference(_remoteVideoProgressAt ?? now) >=
+              noVideoFramesTimeout) {
+        _remoteVideoBlocked = true;
+        _remoteVideoActive = false;
+        _remoteVideoProgressAt = now;
+        _emit();
+        onStats?.call(
+          '[call][video] call=$_callId видео собеседника не приходит '
+          '(${noVideoFramesTimeout.inSeconds} с без кадров) — заглушка',
+        );
+      }
+    } else {
+      // Видеотрек собеседника ещё не приходил — заглушка и так показана.
+      _remoteVideoProgressAt = now;
+    }
+  }
+
+  /// Своя камера не даёт кадров: выключаем своё видео и продолжаем звонок
+  /// (тип звонка не меняем — собеседник может присылать видео), в UI —
+  /// уведомление «Камера недоступна».
+  Future<void> _blockLocalVideo(CallRtc rtc) async {
+    _localVideoBlocked = true;
+    _videoEnabled = false;
+    _localVideoActive = false;
+    _ownVideoProgressAt = DateTime.now();
+    _emit();
+    onStats?.call(
+      '[call][video] call=$_callId своя камера не даёт кадров '
+      '(${noVideoFramesTimeout.inSeconds} с) — видео выключено, '
+      'звонок продолжается',
+    );
+    try {
+      await rtc.setVideoEnabled(false);
+    } catch (_) {
+      // Платформа не дала выключить трек — в снимке видео уже выключено.
+    }
+  }
+
   void _cancelTimers() {
     _cancelTimeout();
     _connectTimer?.cancel();
@@ -1565,6 +1863,8 @@ class CallService {
     _statsTimer = null;
     _pathTimer?.cancel();
     _pathTimer = null;
+    _videoWatchTimer?.cancel();
+    _videoWatchTimer = null;
   }
 
   /// Путь медиа активного звонка (`getStats()`): напрямую (P2P) или через
@@ -1669,6 +1969,12 @@ class CallService {
     _cameraFacing = kCameraUser;
     _localVideoActive = false;
     _remoteVideoActive = false;
+    _localVideoBlocked = false;
+    _remoteVideoBlocked = false;
+    _ownVideoProgress = 0;
+    _remoteVideoProgress = 0;
+    _ownVideoProgressAt = null;
+    _remoteVideoProgressAt = null;
     _pendingOfferVideo = false;
     _set(CallState.ended, reason: reason);
   }

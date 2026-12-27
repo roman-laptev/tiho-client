@@ -190,6 +190,50 @@ class _FakeRtc implements CallRtc {
     return path;
   }
 
+  /// База для [videoStats]: по умолчанию трек есть, но кадров нет (0/0 —
+  /// «камера занята»); null — «платформа статистику не отдала».
+  CallVideoStats? videoStatsValue = const CallVideoStats(
+    framesSent: 0,
+    framesEncoded: 0,
+    framesReceived: 0,
+    framesDecoded: 0,
+  );
+
+  /// Своё видео «идёт»: каждый опрос прибавляет 10 кадров к отправленным.
+  bool growOwnVideoFrames = false;
+
+  /// Видео собеседника «идёт»: каждый опрос прибавляет 10 декодированных.
+  bool growRemoteVideoFrames = false;
+
+  /// Сколько раз опрашивали счётчики кадров видео.
+  int videoStatsPolls = 0;
+
+  /// Эмулировать ошибку платформы при опросе счётчиков кадров.
+  bool throwOnVideoStats = false;
+
+  int _ownFrames = 0;
+  int _remoteFrames = 0;
+
+  @override
+  Future<CallVideoStats?> videoStats() async {
+    videoStatsPolls++;
+    if (throwOnVideoStats) throw StateError('videoStats failed');
+    final base = videoStatsValue;
+    if (base == null) return null;
+    final own = growOwnVideoFrames ? (_ownFrames += 10) : _ownFrames;
+    final remote = growRemoteVideoFrames
+        ? (_remoteFrames += 10)
+        : _remoteFrames;
+    return CallVideoStats(
+      framesSent: (base.framesSent ?? 0) + own,
+      framesEncoded: (base.framesEncoded ?? 0) + own,
+      framesReceived: (base.framesReceived ?? 0) + remote,
+      framesDecoded: (base.framesDecoded ?? 0) + remote,
+      bytesSent: base.bytesSent + own,
+      bytesReceived: base.bytesReceived + remote,
+    );
+  }
+
   /// Событие платформы: собран локальный ICE-кандидат.
   void emitLocalIce(String candidate) => onIceCandidate?.call(<String, dynamic>{
     'candidate': candidate,
@@ -224,6 +268,10 @@ _Harness _harness({
   bool emitIceOnLocalDescription = false,
   Duration statsInterval = const Duration(milliseconds: 10),
   Duration connectionPathDelay = const Duration(milliseconds: 10),
+  // Детект «видео нет» по умолчанию выключен (огромный таймаут): иначе старые
+  // тесты видеозвонков деградировали бы, т.к. фейк не растит кадры.
+  Duration videoWatchInterval = const Duration(milliseconds: 10),
+  Duration noVideoFramesTimeout = const Duration(minutes: 5),
   void Function(String line)? onStats,
   bool provideVideoTrack = true,
   bool throwOnVideoStart = false,
@@ -252,6 +300,8 @@ _Harness _harness({
     connectTimeout: connectTimeout,
     statsInterval: statsInterval,
     connectionPathDelay: connectionPathDelay,
+    videoWatchInterval: videoWatchInterval,
+    noVideoFramesTimeout: noVideoFramesTimeout,
     onStats: onStats,
   );
   h.service.onChanged = (snap) => h.lastSnapshot = snap;
@@ -1377,6 +1427,372 @@ void main() {
       expect(snap.localVideoActive, isFalse);
       expect(snap.remoteVideoActive, isFalse);
       expect(snap.cameraFacing, kCameraUser);
+    });
+  });
+
+  group('parseVideoStats (счётчики кадров видео)', () {
+    test('outbound/inbound video → кадры и байты; аудио игнорируется', () {
+      final s = parseVideoStats(<webrtc.StatsReport>[
+        _report('A1', 'outbound-rtp', {
+          'kind': 'audio',
+          'framesSent': 999,
+          'bytesSent': 10,
+        }),
+        _report('V1', 'outbound-rtp', {
+          'kind': 'video',
+          'framesSent': 30,
+          'framesEncoded': 29,
+          'bytesSent': 5000,
+        }),
+        _report('A2', 'inbound-rtp', {'kind': 'audio', 'framesDecoded': 777}),
+        _report('V2', 'inbound-rtp', {
+          'kind': 'video',
+          'framesReceived': 20,
+          'framesDecoded': 18,
+          'bytesReceived': 4000,
+        }),
+      ]);
+
+      expect(s, isNotNull);
+      expect(s!.framesSent, 30);
+      expect(s.framesEncoded, 29);
+      expect(s.framesReceived, 20);
+      expect(s.framesDecoded, 18);
+      expect(s.bytesSent, 5000);
+      expect(s.bytesReceived, 4000);
+      expect(s.outboundProgress, 30);
+      expect(s.inboundProgress, 20);
+    });
+
+    test('только аудио-отчёты → null (судить о кадрах не по чему)', () {
+      final s = parseVideoStats(<webrtc.StatsReport>[
+        _report('A1', 'outbound-rtp', {'kind': 'audio', 'bytesSent': 100}),
+        _report('A2', 'inbound-rtp', {'kind': 'audio', 'bytesReceived': 100}),
+      ]);
+      expect(s, isNull);
+    });
+
+    test('mediaType вместо kind тоже понимаем', () {
+      final s = parseVideoStats(<webrtc.StatsReport>[
+        _report('V1', 'outbound-rtp', {
+          'mediaType': 'video',
+          'framesEncoded': 7,
+        }),
+      ]);
+      expect(s, isNotNull);
+      expect(s!.framesEncoded, 7);
+      expect(s.outboundProgress, 7);
+      expect(s.inboundProgress, 0);
+    });
+
+    test('кадров платформа не считает — прогресс по байтам', () {
+      const s = CallVideoStats(bytesSent: 123, bytesReceived: 456);
+      expect(s.outboundProgress, 123);
+      expect(s.inboundProgress, 456);
+      expect(s.framesSent, isNull);
+      expect(s.framesDecoded, isNull);
+    });
+
+    test('FlutterCallRtc.videoStats без соединения → null', () async {
+      final rtc = FlutterCallRtc(<String, dynamic>{});
+      expect(await rtc.videoStats(), isNull);
+    });
+  });
+
+  group('детект «видео нет» (кадры не растут → деградация)', () {
+    /// Довести видеозвонок до `connected` (исходящий, собеседник с видео).
+    Future<void> connectVideo(_Harness h) async {
+      await h.service.startCall('bob', video: true);
+      await h.service.handleAnswer(<String, dynamic>{
+        'type': 'call_answer',
+        'call_id': h.service.callId,
+        'sdp': _sdp,
+        'video': true,
+      });
+      h.rtcs.single.emitState('connected');
+    }
+
+    test(
+      'своя камера без кадров → видео выключено, звонок продолжается',
+      () async {
+        final lines = <String>[];
+        final h = _harness(
+          onStats: lines.add,
+          videoWatchInterval: const Duration(milliseconds: 10),
+          noVideoFramesTimeout: const Duration(milliseconds: 60),
+        );
+        await connectVideo(h);
+        final rtc = h.rtcs.single;
+
+        await Future<void>.delayed(const Duration(milliseconds: 160));
+
+        final snap = h.service.snapshot;
+        expect(snap.localVideoBlocked, isTrue);
+        expect(snap.videoEnabled, isFalse);
+        expect(snap.localVideoActive, isFalse);
+        // Тип звонка не меняется: видеозвонок продолжается без своего видео.
+        expect(snap.videoCall, isTrue);
+        expect(snap.state, CallState.connected);
+        // Свой видеотрек выключен платформой.
+        expect(rtc.lastVideoEnabled, isFalse);
+        expect(rtc.videoEnableCalls, 1);
+        expect(
+          lines.any(
+            (String l) =>
+                l.contains('[call][video]') &&
+                l.contains('своя камера не даёт кадров'),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test('своя камера даёт кадры → деградации нет', () async {
+      final h = _harness(
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(milliseconds: 60),
+      );
+      await connectVideo(h);
+      final rtc = h.rtcs.single..growOwnVideoFrames = true;
+
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+
+      final snap = h.service.snapshot;
+      expect(snap.localVideoBlocked, isFalse);
+      expect(snap.videoEnabled, isTrue);
+      expect(snap.localVideoActive, isTrue);
+      expect(rtc.videoEnableCalls, 0);
+      expect(rtc.videoStatsPolls, greaterThan(0));
+    });
+
+    test('порог: пока таймаут не вышел, деградации нет', () async {
+      final h = _harness(
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(milliseconds: 250),
+      );
+      await connectVideo(h);
+
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(h.service.snapshot.localVideoBlocked, isFalse);
+      expect(h.service.snapshot.videoEnabled, isTrue);
+
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(h.service.snapshot.localVideoBlocked, isTrue);
+      expect(h.service.snapshot.videoEnabled, isFalse);
+    });
+
+    test('видео собеседника без кадров → заглушка, звонок жив', () async {
+      final lines = <String>[];
+      final h = _harness(
+        onStats: lines.add,
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(milliseconds: 60),
+      );
+      await connectVideo(h);
+      final rtc = h.rtcs.single..growOwnVideoFrames = true;
+      rtc.emitRemoteVideo();
+      expect(h.service.snapshot.remoteVideoActive, isTrue);
+
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+
+      final snap = h.service.snapshot;
+      expect(snap.remoteVideoBlocked, isTrue);
+      expect(snap.remoteVideoActive, isFalse);
+      // Своя камера работает, звонок продолжается.
+      expect(snap.videoEnabled, isTrue);
+      expect(snap.localVideoBlocked, isFalse);
+      expect(snap.videoCall, isTrue);
+      expect(snap.state, CallState.connected);
+      expect(
+        lines.any(
+          (String l) =>
+              l.contains('[call][video]') &&
+              l.contains('видео собеседника не приходит'),
+        ),
+        isTrue,
+      );
+    });
+
+    test('видео собеседника идёт кадрами → уведомления нет', () async {
+      final h = _harness(
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(milliseconds: 60),
+      );
+      await connectVideo(h);
+      final rtc = h.rtcs.single
+        ..growOwnVideoFrames = true
+        ..growRemoteVideoFrames = true;
+      rtc.emitRemoteVideo();
+
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+
+      final snap = h.service.snapshot;
+      expect(snap.remoteVideoBlocked, isFalse);
+      expect(snap.remoteVideoActive, isTrue);
+    });
+
+    test('видео собеседника пропало, потом кадры пошли → возврат', () async {
+      final h = _harness(
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(milliseconds: 60),
+      );
+      await connectVideo(h);
+      final rtc = h.rtcs.single..growOwnVideoFrames = true;
+      rtc.emitRemoteVideo();
+
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+      expect(h.service.snapshot.remoteVideoBlocked, isTrue);
+
+      rtc.growRemoteVideoFrames = true;
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      final snap = h.service.snapshot;
+      expect(snap.remoteVideoBlocked, isFalse);
+      expect(snap.remoteVideoActive, isTrue);
+    });
+
+    test('без удалённого видеотрека уведомления о видео нет', () async {
+      final h = _harness(
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(milliseconds: 60),
+      );
+      await connectVideo(h);
+      h.rtcs.single.growOwnVideoFrames = true;
+
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+
+      final snap = h.service.snapshot;
+      expect(snap.remoteVideoBlocked, isFalse);
+      expect(snap.remoteVideoActive, isFalse);
+    });
+
+    test('включение камеры снова снимает уведомление', () async {
+      final h = _harness(
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(milliseconds: 60),
+      );
+      await connectVideo(h);
+      final rtc = h.rtcs.single;
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+      expect(h.service.snapshot.localVideoBlocked, isTrue);
+
+      // Пользователь включает камеру снова: уведомление снимаем сразу.
+      await h.service.setVideoEnabled(true);
+      var snap = h.service.snapshot;
+      expect(snap.localVideoBlocked, isFalse);
+      expect(snap.videoEnabled, isTrue);
+      expect(rtc.lastVideoEnabled, isTrue);
+
+      // Кадров по-прежнему нет — детект срабатывает снова.
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+      snap = h.service.snapshot;
+      expect(snap.localVideoBlocked, isTrue);
+      expect(snap.videoEnabled, isFalse);
+    });
+
+    test('камера выключена кнопкой — ложной деградации нет', () async {
+      final h = _harness(
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(milliseconds: 60),
+      );
+      await connectVideo(h);
+      await h.service.setVideoEnabled(false);
+
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+
+      final snap = h.service.snapshot;
+      expect(snap.videoEnabled, isFalse);
+      expect(snap.localVideoBlocked, isFalse);
+      expect(snap.videoCall, isTrue);
+    });
+
+    test('ошибка платформы в videoStats не роняет звонок', () async {
+      final h = _harness(
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(milliseconds: 60),
+      );
+      await connectVideo(h);
+      h.rtcs.single.throwOnVideoStats = true;
+
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+
+      final snap = h.service.snapshot;
+      expect(snap.state, CallState.connected);
+      expect(snap.localVideoBlocked, isFalse);
+      expect(snap.videoEnabled, isTrue);
+    });
+
+    test(
+      'платформа не отдаёт статистику (null) → вывода о кадрах нет',
+      () async {
+        final h = _harness(
+          videoWatchInterval: const Duration(milliseconds: 10),
+          noVideoFramesTimeout: const Duration(milliseconds: 60),
+        );
+        await connectVideo(h);
+        h.rtcs.single.videoStatsValue = null;
+
+        await Future<void>.delayed(const Duration(milliseconds: 160));
+
+        expect(h.service.snapshot.localVideoBlocked, isFalse);
+        expect(h.service.snapshot.videoEnabled, isTrue);
+        expect(h.rtcs.single.videoStatsPolls, greaterThan(0));
+      },
+    );
+
+    test('аудиозвонок: счётчики кадров не опрашиваются', () async {
+      final h = _harness(
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(milliseconds: 60),
+      );
+      await h.service.startCall('bob');
+      await h.service.handleAnswer(<String, dynamic>{
+        'type': 'call_answer',
+        'call_id': h.service.callId,
+        'sdp': _sdp,
+      });
+      h.rtcs.single.emitState('connected');
+
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(h.rtcs.single.videoStatsPolls, 0);
+      expect(h.service.snapshot.localVideoBlocked, isFalse);
+    });
+
+    test('опрос прекращается после завершения звонка', () async {
+      final h = _harness(
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(minutes: 5),
+      );
+      await connectVideo(h);
+      final rtc = h.rtcs.single;
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(rtc.videoStatsPolls, greaterThan(0));
+
+      await h.service.endCall();
+      final after = rtc.videoStatsPolls;
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(rtc.videoStatsPolls, after);
+    });
+
+    test('завершение звонка сбрасывает флаги «видео нет»', () async {
+      final h = _harness(
+        videoWatchInterval: const Duration(milliseconds: 10),
+        noVideoFramesTimeout: const Duration(milliseconds: 60),
+      );
+      await connectVideo(h);
+      h.rtcs.single.emitRemoteVideo();
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+      expect(h.service.snapshot.localVideoBlocked, isTrue);
+      expect(h.service.snapshot.remoteVideoBlocked, isTrue);
+
+      await h.service.endCall();
+
+      final snap = h.service.snapshot;
+      expect(snap.localVideoBlocked, isFalse);
+      expect(snap.remoteVideoBlocked, isFalse);
+      expect(snap.videoCall, isFalse);
     });
   });
 }

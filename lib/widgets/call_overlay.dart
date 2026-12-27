@@ -12,6 +12,15 @@ import '../services/call_service.dart';
 import '../services/system_notifications.dart';
 import 'user_avatar.dart';
 
+/// Уведомление видеозвонка: своя камера не даёт кадров (занята/сломана) —
+/// видео выключено, звонок продолжается без него.
+const String kLocalVideoBlockedNotice =
+    'Камера недоступна — звонок продолжается без вашего видео';
+
+/// Уведомление видеозвонка: видео собеседника не приходит (кадры не
+/// декодируются) — вместо него заглушка.
+const String kRemoteVideoBlockedNotice = 'Видео собеседника недоступно';
+
 /// Экран звонка поверх всего приложения (Модуль 4, docs/calls/06).
 ///
 /// Монтируется в `MaterialApp.builder` как `Stack` поверх навигатора: так
@@ -669,7 +678,55 @@ class _VideoCallHeader extends ConsumerWidget {
         ),
         const SizedBox(height: 4),
         status,
+        // Уведомления «видео нет»: звонок при этом продолжается.
+        if (snapshot.localVideoBlocked) ...[
+          const SizedBox(height: 8),
+          const _VideoNoticeBanner(
+            key: Key('call-local-video-blocked'),
+            text: kLocalVideoBlockedNotice,
+          ),
+        ],
+        if (snapshot.remoteVideoBlocked) ...[
+          const SizedBox(height: 8),
+          const _VideoNoticeBanner(
+            key: Key('call-remote-video-blocked'),
+            text: kRemoteVideoBlockedNotice,
+          ),
+        ],
       ],
+    );
+  }
+}
+
+/// Плашка-уведомление в шапке видеозвонка (камера недоступна / видео
+/// собеседника не приходит).
+class _VideoNoticeBanner extends StatelessWidget {
+  const _VideoNoticeBanner({super.key, required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.black54,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.videocam_off, size: 16, color: Colors.white70),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              text,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12, color: Colors.white),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
