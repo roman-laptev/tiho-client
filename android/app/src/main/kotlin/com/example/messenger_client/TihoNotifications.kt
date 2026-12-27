@@ -180,6 +180,7 @@ object TihoNotifications {
         callId: String,
         peerName: String,
         avatarPath: String? = null,
+        video: Boolean = false,
     ) {
         ensureChannels(context)
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -227,7 +228,8 @@ object TihoNotifications {
         if (largeIcon != null) builder.setLargeIcon(largeIcon)
         val notification = builder
             .setSmallIcon(android.R.drawable.ic_menu_call)
-            .setContentTitle("Входящий звонок")
+            // Видеозвонок (docs/video/06, Модуль 4): свой заголовок.
+            .setContentTitle(if (video) "Входящий видеозвонок" else "Входящий звонок")
             .setContentText("$peerName звонит")
             .setCategory(Notification.CATEGORY_CALL)
             // Висит, пока звонок не примут/отклонят (свайпом не убрать).

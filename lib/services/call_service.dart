@@ -35,6 +35,13 @@ const Duration kCallStatsInterval = Duration(seconds: 2);
 /// чуть позже (диапазон 300–500 мс, см. `CallService.connectionPathDelay`).
 const Duration kConnectionPathDelay = Duration(milliseconds: 400);
 
+/// Направление камеры: фронтальная (по умолчанию) —
+/// `CallSnapshot.cameraFacing`.
+const String kCameraUser = 'user';
+
+/// Направление камеры: тыловая (после `switchCamera`, Android).
+const String kCameraEnvironment = 'environment';
+
 /// Состояния звонка.
 ///
 /// `idle → calling → ringing → connected → ended`:
@@ -80,6 +87,11 @@ class CallSnapshot {
     this.connectedAt,
     this.muted = false,
     this.speakerOn = false,
+    this.videoCall = false,
+    this.videoEnabled = false,
+    this.cameraFacing = kCameraUser,
+    this.localVideoActive = false,
+    this.remoteVideoActive = false,
     this.connectionPath,
   });
 
@@ -110,6 +122,24 @@ class CallSnapshot {
   /// Включена громкая связь (только Android/iOS).
   final bool speakerOn;
 
+  /// Тип звонка: `true` — видеозвонок (видео-раскладка и кнопки в UI).
+  /// Тумблер камеры ([videoEnabled]) его не меняет; сбрасывается в `false`
+  /// только при деградации звонка до аудио (собеседник принял без видео или
+  /// камера недоступна).
+  final bool videoCall;
+
+  /// Камера включена (кнопка «Камера»); имеет смысл только при [videoCall].
+  final bool videoEnabled;
+
+  /// Направление камеры: [kCameraUser] или [kCameraEnvironment] (Android).
+  final String cameraFacing;
+
+  /// Локальный видео-трек захвачен — есть превью камеры.
+  final bool localVideoActive;
+
+  /// Удалённый видео-трек получен — есть видео собеседника.
+  final bool remoteVideoActive;
+
   /// Путь медиа звонка (P2P или через TURN-релей) — определяется по
   /// `getStats()` после входа в `connected`; null — ещё неизвестен.
   final CallConnectionPath? connectionPath;
@@ -131,6 +161,11 @@ class CallSnapshot {
       other.connectedAt == connectedAt &&
       other.muted == muted &&
       other.speakerOn == speakerOn &&
+      other.videoCall == videoCall &&
+      other.videoEnabled == videoEnabled &&
+      other.cameraFacing == cameraFacing &&
+      other.localVideoActive == localVideoActive &&
+      other.remoteVideoActive == remoteVideoActive &&
       other.connectionPath == connectionPath;
 
   @override
@@ -143,6 +178,11 @@ class CallSnapshot {
     connectedAt,
     muted,
     speakerOn,
+    videoCall,
+    videoEnabled,
+    cameraFacing,
+    localVideoActive,
+    remoteVideoActive,
     connectionPath,
   );
 
@@ -150,7 +190,9 @@ class CallSnapshot {
   String toString() =>
       'CallSnapshot($state, call=$callId, peer=$peerId, '
       'incoming=$incoming, reason=$endReason, muted=$muted, '
-      'speaker=$speakerOn, path=${connectionPath?.label})';
+      'speaker=$speakerOn, video=$videoCall/$videoEnabled/$cameraFacing, '
+      'videoActive=$localVideoActive/$remoteVideoActive, '
+      'path=${connectionPath?.label})';
 }
 
 /// Конфигурация RTCPeerConnection из URL, присланных сервером в
@@ -268,9 +310,10 @@ class CallAudioStats {
 
 /// Разбор отчётов `RTCPeerConnection.getStats()` в [CallAudioStats].
 ///
-/// Звонки только голосовые, поэтому `inbound-rtp`/`outbound-rtp` без
-/// `kind`/`mediaType` тоже считаем звуком. По выбранной `candidate-pair`
-/// видно, идёт ли соединение напрямую (host/srflx) или через TURN (relay).
+/// Статистика только по звуку: отчёты видео (`kind == 'video'`) пропускаем,
+/// а `inbound-rtp`/`outbound-rtp` без `kind`/`mediaType` считаем звуком. По
+/// выбранной `candidate-pair` видно, идёт ли соединение напрямую
+/// (host/srflx) или через TURN (relay).
 /// null — отчётов по звуку ещё нет.
 CallAudioStats? parseAudioStats(Iterable<webrtc.StatsReport> reports) {
   num? packetsSent, bytesSent, packetsReceived, bytesReceived, packetsLost;
@@ -453,11 +496,15 @@ abstract class CallRtc {
   /// Колбэк: удалённый медиапоток (голос собеседника).
   void Function(webrtc.MediaStream stream)? onRemoteStream;
 
+  /// Колбэк: пришёл удалённый видеотрек (видео собеседника готово к показу).
+  void Function()? onRemoteVideo;
+
   /// Колбэк: состояние соединения: `connected`/`failed`/`closed`/...
   void Function(String state)? onConnectionState;
 
-  /// Открывает микрофон и добавляет аудиотрек в peer connection.
-  Future<void> startLocalAudio();
+  /// Открывает микрофон (и камеру при [video]) и добавляет треки в peer
+  /// connection. Порядок: разрешения → getUserMedia → PeerConnection.
+  Future<void> startLocalMedia({bool video = false});
 
   /// Создаёт SDP offer (unified-plan).
   Future<String> createOffer();
@@ -479,6 +526,24 @@ abstract class CallRtc {
 
   /// Включает/выключает громкую связь (только Android/iOS; на десктопе no-op).
   Future<void> setSpeakerphoneOn(bool enabled);
+
+  /// Есть захваченный локальный видеотрек (превью камеры).
+  bool get hasLocalVideoTrack => false;
+
+  /// Направление камеры: [kCameraUser] или [kCameraEnvironment].
+  String get cameraFacing => kCameraUser;
+
+  /// Включает/выключает камеру (трек `enabled`, поток не пересоздаём).
+  Future<void> setVideoEnabled(bool enabled) async {}
+
+  /// Переключает камеру (Android); возвращает новое направление камеры.
+  Future<String> switchCamera() async => cameraFacing;
+
+  /// Рендерер локального превью камеры; null — видео не запускалось/фейк.
+  webrtc.RTCVideoRenderer? get localRenderer => null;
+
+  /// Рендерер видео собеседника; null — видеотрек не приходил/фейк.
+  webrtc.RTCVideoRenderer? get remoteRenderer => null;
 
   /// «Закрепляет» аудио-менеджер платформы за текущим звонком (Android:
   /// переактивация `AudioSwitchManager` + повторное применение маршрута).
@@ -510,6 +575,17 @@ class FlutterCallRtc implements CallRtc {
   webrtc.RTCPeerConnection? _pc;
   webrtc.MediaStream? _local;
 
+  /// Рендереры видео: превью камеры и видео собеседника. Создаём лениво
+  /// (только когда видео реально запущено), в `close()` освобождаем.
+  webrtc.RTCVideoRenderer? _localRenderer;
+  webrtc.RTCVideoRenderer? _remoteRenderer;
+
+  /// Камера включена (трек `enabled`); выключается кнопкой «Камера».
+  bool _videoEnabled = false;
+
+  /// Направление камеры: [kCameraUser] / [kCameraEnvironment].
+  String _cameraFacing = kCameraUser;
+
   /// Громкая связь (кнопка «Динамик» в UI): false — гарнитура/ухо.
   /// Держим здесь, чтобы «пин» аудио применял актуальный маршрут.
   bool _speakerOn = false;
@@ -524,7 +600,22 @@ class FlutterCallRtc implements CallRtc {
   void Function(webrtc.MediaStream stream)? onRemoteStream;
 
   @override
+  void Function()? onRemoteVideo;
+
+  @override
   void Function(String state)? onConnectionState;
+
+  @override
+  bool get hasLocalVideoTrack => _local?.getVideoTracks().isNotEmpty ?? false;
+
+  @override
+  String get cameraFacing => _cameraFacing;
+
+  @override
+  webrtc.RTCVideoRenderer? get localRenderer => _localRenderer;
+
+  @override
+  webrtc.RTCVideoRenderer? get remoteRenderer => _remoteRenderer;
 
   /// Android: одноразово фиксируем «звонковую» конфигурацию плагина
   /// (`MODE_IN_COMMUNICATION`, `USAGE_VOICE_COMMUNICATION` — дефолт
@@ -570,6 +661,12 @@ class FlutterCallRtc implements CallRtc {
       // Пришёл голос собеседника: аудио-менеджер точно должен быть активен
       // (плагин мог отпустить его в dispose прошлого PeerConnection).
       unawaited(_pinAudio());
+      if (event.track.kind == 'video') {
+        // Видео собеседника: привязываем поток к удалённому рендереру.
+        unawaited(_attachRemoteVideo(streams.first));
+        onRemoteVideo?.call();
+        return;
+      }
       onRemoteStream?.call(streams.first);
     };
     pc.onConnectionState = (st) => onConnectionState?.call(_pcStateName(st));
@@ -588,8 +685,35 @@ class FlutterCallRtc implements CallRtc {
     return pc;
   }
 
+  /// Рендерер локального превью или видео собеседника: создаём и инициализируем
+  /// один раз за звонок.
+  Future<webrtc.RTCVideoRenderer> _ensureRenderer({
+    required bool remote,
+  }) async {
+    final existing = remote ? _remoteRenderer : _localRenderer;
+    if (existing != null) return existing;
+    final renderer = webrtc.RTCVideoRenderer();
+    await renderer.initialize();
+    if (remote) {
+      _remoteRenderer = renderer;
+    } else {
+      _localRenderer = renderer;
+    }
+    return renderer;
+  }
+
+  /// Пришёл видеотрек собеседника — показываем поток на удалённом рендерере.
+  Future<void> _attachRemoteVideo(webrtc.MediaStream stream) async {
+    try {
+      final renderer = await _ensureRenderer(remote: true);
+      renderer.srcObject = stream;
+    } catch (_) {
+      // Платформа не смогла создать рендерер — остаётся только звук.
+    }
+  }
+
   @override
-  Future<void> startLocalAudio() async {
+  Future<void> startLocalMedia({bool video = false}) async {
     // Порядок важен: разрешения → getUserMedia → PeerConnection.
     // `createPeerConnection` — первый вызов flutter_webrtc, а он тянет за
     // собой нативный `initialize()` (PeerConnectionFactory + ADM
@@ -601,18 +725,69 @@ class FlutterCallRtc implements CallRtc {
     }
     await _ensureCallAudioConfiguration();
     await _pinAudio();
-    // Только голос: видео не запрашиваем (модель продукта — только звонки).
+    // Видео запрашиваем только для видеозвонка: камера — дополнительный
+    // трек в том же потоке, звук тот же.
     final stream = await webrtc.navigator.mediaDevices.getUserMedia(
-      <String, dynamic>{'audio': true, 'video': false},
+      <String, dynamic>{'audio': true, 'video': video},
     );
     _local = stream;
+    _cameraFacing = kCameraUser;
     // Микрофон открыт — закрепляем аудио-менеджер ещё раз (до и после PC).
     await _pinAudio();
     final pc = await _ensurePc();
     for (final track in stream.getAudioTracks()) {
       await pc.addTrack(track, stream);
     }
+    final videoTracks = stream.getVideoTracks();
+    for (final track in videoTracks) {
+      await pc.addTrack(track, stream);
+    }
+    _videoEnabled = video && videoTracks.isNotEmpty;
+    if (_videoEnabled) {
+      // Превью своего видео — на локальный рендерер.
+      try {
+        final renderer = await _ensureRenderer(remote: false);
+        renderer.srcObject = stream;
+      } catch (_) {
+        // Платформа не смогла создать рендерер — остаётся только звук.
+      }
+    }
     await _pinAudio();
+  }
+
+  @override
+  Future<void> setVideoEnabled(bool enabled) async {
+    _videoEnabled = enabled;
+    final local = _local;
+    if (local == null) return;
+    // Только видеотреки: `enabled=false` прекращает отправку кадров, поток и
+    // микрофон не трогаем.
+    for (final track in local.getVideoTracks()) {
+      try {
+        track.enabled = enabled;
+      } catch (_) {}
+    }
+  }
+
+  @override
+  Future<String> switchCamera() async {
+    // Переключение камеры есть только на Android (Helper.switchCamera).
+    if (!SystemNotifications.isAndroid) return _cameraFacing;
+    final local = _local;
+    if (local == null) return _cameraFacing;
+    final tracks = local.getVideoTracks();
+    if (tracks.isEmpty) return _cameraFacing;
+    try {
+      final ok = await webrtc.Helper.switchCamera(tracks.first);
+      if (ok) {
+        _cameraFacing = _cameraFacing == kCameraUser
+            ? kCameraEnvironment
+            : kCameraUser;
+      }
+    } catch (_) {
+      // Платформа не смогла переключить — направление остаётся прежним.
+    }
+    return _cameraFacing;
   }
 
   @override
@@ -724,6 +899,24 @@ class FlutterCallRtc implements CallRtc {
     final local = _local;
     _local = null;
     _speakerOn = false;
+    _videoEnabled = false;
+    _cameraFacing = kCameraUser;
+    // Рендереры видео освобождаем до dispose потока: иначе текстура держит
+    // ссылку на уже удалённый поток.
+    for (final renderer in <webrtc.RTCVideoRenderer?>[
+      _localRenderer,
+      _remoteRenderer,
+    ]) {
+      if (renderer == null) continue;
+      try {
+        renderer.srcObject = null;
+      } catch (_) {}
+      try {
+        await renderer.dispose();
+      } catch (_) {}
+    }
+    _localRenderer = null;
+    _remoteRenderer = null;
     if (pc != null) {
       try {
         await pc.close();
@@ -822,6 +1015,11 @@ class CallService {
   DateTime? _connectedAt;
   bool _muted = false;
   bool _speakerOn = false;
+  bool _videoCall = false;
+  bool _videoEnabled = false;
+  String _cameraFacing = kCameraUser;
+  bool _localVideoActive = false;
+  bool _remoteVideoActive = false;
 
   /// Путь медиа (P2P/Relay) активного звонка; null — ещё не определён
   /// (или звонка нет).
@@ -829,6 +1027,9 @@ class CallService {
 
   /// SDP входящего offer — до принятия соединение и микрофон не поднимаем.
   String? _pendingOfferSdp;
+
+  /// Входящий offer просит видео (`video: true`) — запоминаем до принятия.
+  bool _pendingOfferVideo = false;
 
   CallRtc? _rtc;
   webrtc.MediaStream? _remoteStream;
@@ -869,8 +1070,20 @@ class CallService {
   bool get muted => _muted;
   bool get speakerOn => _speakerOn;
 
+  /// Направление камеры видеозвонка: `user` (фронтальная) или
+  /// `environment` (тыловая, после [switchCamera] на Android).
+  String get cameraFacing => _cameraFacing;
+
   /// Путь медиа активного звонка (P2P/Relay); null — ещё не определён.
   CallConnectionPath? get connectionPath => _connectionPath;
+
+  /// Рендерер локального превью камеры (для `RTCVideoView` в UI); null —
+  /// видео не запускалось.
+  webrtc.RTCVideoRenderer? get localRenderer => _rtc?.localRenderer;
+
+  /// Рендерер видео собеседника (для `RTCVideoView` в UI); null — видеотрек
+  /// ещё не приходил.
+  webrtc.RTCVideoRenderer? get remoteRenderer => _rtc?.remoteRenderer;
 
   /// Текущий снимок состояния (для UI/провайдера).
   CallSnapshot get snapshot => CallSnapshot(
@@ -882,6 +1095,11 @@ class CallService {
     connectedAt: _connectedAt,
     muted: _muted,
     speakerOn: _speakerOn,
+    videoCall: _videoCall,
+    videoEnabled: _videoEnabled,
+    cameraFacing: _cameraFacing,
+    localVideoActive: _localVideoActive,
+    remoteVideoActive: _remoteVideoActive,
     connectionPath: _connectionPath,
   );
 
@@ -891,19 +1109,30 @@ class CallService {
       _state == CallState.ringing ||
       _state == CallState.connected;
 
-  /// Начать исходящий звонок: микрофон → offer → `call_offer` (calling).
-  Future<void> startCall(String to) async {
+  /// Начать исходящий звонок: микрофон (+ камера при [video]) → offer →
+  /// `call_offer` (calling).
+  Future<void> startCall(String to, {bool video = false}) async {
     // Второй звонок во время активного игнорируем (только 1:1, без удержания).
     if (_isBusy) return;
     _reset();
     _callId = _newCallId();
     _peerId = to;
     _incoming = false;
+    _videoCall = video;
+    _videoEnabled = video;
     _set(CallState.calling);
     _armTimeout();
     try {
       final rtc = _openRtc();
-      await rtc.startLocalAudio();
+      await rtc.startLocalMedia(video: video);
+      _cameraFacing = rtc.cameraFacing;
+      _localVideoActive = rtc.hasLocalVideoTrack;
+      if (video && !_localVideoActive) {
+        // Камера не дала трек — звонок уходит как аудио (без флага video).
+        _videoCall = false;
+        _videoEnabled = false;
+        _emit();
+      }
       // Аудио-менеджер мог быть отпущен прошлым звонком — закрепляем.
       await rtc.pinAudio();
       final sdp = await rtc.createOffer();
@@ -913,6 +1142,7 @@ class CallService {
         'call_id': _callId,
         'to': to,
         'sdp': sdp,
+        if (_videoCall) 'video': true,
       });
       _flushOutCandidates();
     } catch (_) {
@@ -935,6 +1165,8 @@ class CallService {
     _peerId = from;
     _incoming = true;
     _pendingOfferSdp = sdp;
+    _pendingOfferVideo = frame['video'] == true;
+    _videoCall = _pendingOfferVideo;
     _set(CallState.ringing);
     _armTimeout();
   }
@@ -942,7 +1174,8 @@ class CallService {
   /// Принять входящий звонок: setRemoteDescription → answer → `call_answer`.
   ///
   /// [sdp] — SDP из `call_offer`; без аргумента берётся сохранённый в
-  /// [handleIncomingOffer].
+  /// [handleIncomingOffer]. Видео включается, если offer пришёл с
+  /// `video: true`; камера недоступна — звонок принимается как аудио.
   Future<void> handleOffer([String? sdp]) async {
     final offerSdp = sdp ?? _pendingOfferSdp;
     final callId = _callId;
@@ -950,9 +1183,29 @@ class CallService {
       return;
     }
     _cancelTimeout();
+    final wantVideo = _pendingOfferVideo;
+    var videoActive = wantVideo;
     try {
       final rtc = _openRtc();
-      await rtc.startLocalAudio();
+      if (wantVideo) {
+        try {
+          await rtc.startLocalMedia(video: true);
+        } catch (_) {
+          // Камера недоступна (нет разрешения/устройства) — принимаем как
+          // аудио: поток без видео, answer уходит без флага video.
+          videoActive = false;
+          await rtc.startLocalMedia();
+        }
+      } else {
+        await rtc.startLocalMedia();
+      }
+      // Камера могла не дать видеотрек — тогда звонок аудио.
+      videoActive = videoActive && rtc.hasLocalVideoTrack;
+      _videoCall = videoActive;
+      _videoEnabled = videoActive;
+      _cameraFacing = rtc.cameraFacing;
+      _localVideoActive = rtc.hasLocalVideoTrack;
+      _emit();
       // Аудио-менеджер мог быть отпущен прошлым звонком — закрепляем.
       await rtc.pinAudio();
       await rtc.setRemoteDescription(offerSdp, 'offer');
@@ -964,6 +1217,7 @@ class CallService {
         'type': 'call_answer',
         'call_id': callId,
         'sdp': answer,
+        if (_videoCall) 'video': true,
       });
       _flushOutCandidates();
       _armConnectTimeout();
@@ -987,7 +1241,18 @@ class CallService {
     if (rtc == null) return;
     _cancelTimeout();
     _armConnectTimeout();
+    // Собеседник принял звонок: `video: true` в answer — видео подтверждено,
+    // без флага — видеозвонок деградирует до аудио.
+    final peerVideo = frame['video'] == true;
     try {
+      if (_videoCall && !peerVideo) {
+        _videoCall = false;
+        _videoEnabled = false;
+        _emit();
+        try {
+          await rtc.setVideoEnabled(false);
+        } catch (_) {}
+      }
       await rtc.setRemoteDescription(sdp, 'answer');
       _remoteDescriptionSet = true;
       await _flushRemoteCandidates();
@@ -1059,6 +1324,34 @@ class CallService {
     } catch (_) {}
   }
 
+  /// Кнопка «Камера»: включить/выключить видео-трек (звонок не завершается).
+  /// Работает только в видеозвонке; тип звонка ([CallSnapshot.videoCall]) не
+  /// меняется.
+  Future<void> setVideoEnabled(bool enabled) async {
+    if (!_isBusy || !_videoCall) return;
+    _videoEnabled = enabled;
+    _emit();
+    final rtc = _rtc;
+    if (rtc == null) return;
+    try {
+      await rtc.setVideoEnabled(enabled);
+    } catch (_) {}
+  }
+
+  /// Кнопка «Переключить камеру» (Android): фронтальная ↔ тыловая.
+  /// На остальных платформах — no-op (направление не меняется).
+  Future<void> switchCamera() async {
+    if (!_isBusy || !_videoCall || !_videoEnabled) return;
+    final rtc = _rtc;
+    if (rtc == null) return;
+    try {
+      final facing = await rtc.switchCamera();
+      if (facing == _cameraFacing) return;
+      _cameraFacing = facing;
+      _emit();
+    } catch (_) {}
+  }
+
   /// Входящий `call_end` от собеседника или сервера (`hangup`/`error`/
   /// `timeout`/`offline`). Ответный `call_end` не отправляем.
   Future<void> handleEnd(Map<String, dynamic> frame) async {
@@ -1097,8 +1390,14 @@ class CallService {
     _connectedAt = null;
     _muted = false;
     _speakerOn = false;
+    _videoCall = false;
+    _videoEnabled = false;
+    _cameraFacing = kCameraUser;
+    _localVideoActive = false;
+    _remoteVideoActive = false;
     _connectionPath = null;
     _pendingOfferSdp = null;
+    _pendingOfferVideo = false;
     onChanged = null;
   }
 
@@ -1120,8 +1419,14 @@ class CallService {
     _connectedAt = null;
     _muted = false;
     _speakerOn = false;
+    _videoCall = false;
+    _videoEnabled = false;
+    _cameraFacing = kCameraUser;
+    _localVideoActive = false;
+    _remoteVideoActive = false;
     _connectionPath = null;
     _pendingOfferSdp = null;
+    _pendingOfferVideo = false;
     _remoteDescriptionSet = false;
     _canSendIce = false;
     _outCandidates.clear();
@@ -1136,6 +1441,7 @@ class CallService {
     rtc.onIceCandidate = _onLocalCandidate;
     rtc.onConnectionState = _onConnectionState;
     rtc.onRemoteStream = _onRemoteStream;
+    rtc.onRemoteVideo = _onRemoteVideo;
     _rtc = rtc;
     return rtc;
   }
@@ -1217,6 +1523,13 @@ class CallService {
     // Воспроизведение удалённого голоса выполняет платформа (flutter_webrtc
     // подхватывает аудиотрек при onTrack); поток держим, пока живёт звонок.
     _remoteStream = stream;
+  }
+
+  void _onRemoteVideo() {
+    // Пришёл видеотрек собеседника — UI показывает удалённый рендерер.
+    if (_remoteVideoActive) return;
+    _remoteVideoActive = true;
+    _emit();
   }
 
   /// Таймер 30 с: ответа нет — завершаем локально.
@@ -1349,6 +1662,14 @@ class CallService {
     _speakerOn = false;
     // Путь медиа относился к завершённому соединению.
     _connectionPath = null;
+    // Видео тоже относилось к завершённому соединению: рендереры освобождены
+    // в close(), камера выключена — снимок не должен показывать видеослои.
+    _videoCall = false;
+    _videoEnabled = false;
+    _cameraFacing = kCameraUser;
+    _localVideoActive = false;
+    _remoteVideoActive = false;
+    _pendingOfferVideo = false;
     _set(CallState.ended, reason: reason);
   }
 

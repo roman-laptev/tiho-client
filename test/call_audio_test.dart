@@ -8,7 +8,7 @@ import 'package:messenger_client/services/system_notifications.dart';
 /// - канал `tiho/call`: `pinCallAudio` / `releaseCallAudio` /
 ///   `requestCallPermissions` — обёртки в [SystemNotifications] (no-op вне
 ///   Android, ошибки канала не пробрасываются);
-/// - порядок в [FlutterCallRtc.startLocalAudio]: разрешения → `getUserMedia` →
+/// - порядок в [FlutterCallRtc.startLocalMedia]: разрешения → `getUserMedia` →
 ///   `PeerConnection`. `createPeerConnection` — первый вызов flutter_webrtc и
 ///   он тянет нативный `initialize()` (PeerConnectionFactory + ADM), поэтому
 ///   до гранта `RECORD_AUDIO` его звать нельзя; `pinCallAudio` — вокруг шагов,
@@ -162,7 +162,7 @@ void main() {
 
   group('FlutterCallRtc: разрешения → getUserMedia → PeerConnection', () {
     test(
-      'startLocalAudio: getUserMedia до createPeerConnection, pin вокруг',
+      'startLocalMedia: getUserMedia до createPeerConnection, pin вокруг',
       () async {
         usePlatform(TargetPlatform.android);
         final log = <String>[];
@@ -175,7 +175,7 @@ void main() {
         final rtc = FlutterCallRtc(_iceConfig());
         addTearDown(rtc.close);
 
-        await rtc.startLocalAudio();
+        await rtc.startLocalMedia();
 
         int at(String entry) => log.indexOf(entry);
         // Разрешение — первым, pin — до getUserMedia.
@@ -214,7 +214,7 @@ void main() {
       final rtc = FlutterCallRtc(_iceConfig());
       addTearDown(rtc.close);
 
-      await expectLater(rtc.startLocalAudio(), throwsStateError);
+      await expectLater(rtc.startLocalMedia(), throwsStateError);
       // Ни одного обращения к WebRTC: ни getUserMedia, ни PeerConnection.
       expect(log.where((e) => e.startsWith('webrtc:')), isEmpty);
       // И pin не нужен: аудио-менеджер не активировали.
@@ -231,7 +231,7 @@ void main() {
       _mockWebrtcChannel(log);
       final rtc = FlutterCallRtc(_iceConfig());
 
-      await rtc.startLocalAudio();
+      await rtc.startLocalMedia();
       log.clear();
       await rtc.close();
 

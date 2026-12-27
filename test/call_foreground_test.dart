@@ -33,11 +33,13 @@ CallSnapshot _snap(
   CallState state, {
   String? callId = 'c-1',
   bool incoming = false,
+  bool videoCall = false,
 }) => CallSnapshot(
   state: state,
   callId: callId,
   peerId: 'alice',
   incoming: incoming,
+  videoCall: videoCall,
 );
 
 /// Контейнер с подменёнными провайдерами: профили — из памяти, БД не нужна.
@@ -134,6 +136,30 @@ void main() {
         final args = Map<String, dynamic>.from(start.single.arguments as Map);
         expect(args['callId'], 'c-1');
         expect(args['peerName'], 'Алиса');
+        // Аудиозвонок — FGS-тип только microphone.
+        expect(args['video'], isFalse);
+      },
+    );
+
+    test(
+      'видеозвонок: FGS поднимается с video: true (тип camera|microphone)',
+      () async {
+        usePlatform(TargetPlatform.android);
+        final calls = _mockCallChannel();
+        final c = _container(profiles: {'alice': profile('alice', 'Алиса')});
+        c.listen(profilesProvider, (_, __) {});
+        await _settle();
+
+        final n = c.read(callProvider.notifier);
+        n.debugEmitSnapshot(_snap(CallState.calling, videoCall: true));
+        n.debugEmitSnapshot(_snap(CallState.connected, videoCall: true));
+        await _settle();
+
+        final start = calls
+            .where((m) => m.method == 'startCallForeground')
+            .single;
+        final args = Map<String, dynamic>.from(start.arguments as Map);
+        expect(args['video'], isTrue);
       },
     );
 

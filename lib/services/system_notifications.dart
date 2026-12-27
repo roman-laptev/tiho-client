@@ -336,7 +336,8 @@ class SystemNotifications {
   ///
   /// Android — канал `tiho_calls` (высокий приоритет) с кнопками «Принять» /
   /// «Отклонить» (нативный канал `tiho/notifications`, метод `showCall`).
-  /// Linux/Windows — плагин: заголовок «Входящий звонок», тело «X звонит»,
+  /// Linux/Windows — плагин: заголовок «Входящий звонок» (или «Входящий
+  /// видеозвонок» при [video]), тело «X звонит»,
   /// кнопки `LinuxNotificationAction` («Принять»/«Отклонить»), payload
   /// `call:<callId>`. Клик по уведомлению — [init.onCallTap], кнопки —
   /// [init.onCallAction].
@@ -344,11 +345,12 @@ class SystemNotifications {
     required String callId,
     required String peerName,
     String? avatarPath,
+    bool video = false,
   }) async {
     if (!isSupported) return;
     final name = peerName.trim().isEmpty ? 'Неизвестный' : peerName.trim();
     if (isPluginDesktop) {
-      await _showCallWithPlugin(callId: callId, peerName: name);
+      await _showCallWithPlugin(callId: callId, peerName: name, video: video);
       return;
     }
     await requestPermission();
@@ -356,6 +358,7 @@ class SystemNotifications {
       await _channel.invokeMethod<void>('showCall', {
         'callId': callId,
         'peerName': name,
+        'video': video,
         if (avatarPath != null && avatarPath.isNotEmpty)
           'avatarPath': avatarPath,
       });
@@ -390,6 +393,7 @@ class SystemNotifications {
   static Future<void> _showCallWithPlugin({
     required String callId,
     required String peerName,
+    bool video = false,
   }) async {
     try {
       await (_pluginReady ??= _initializePlugin());
@@ -403,7 +407,7 @@ class SystemNotifications {
       }
       await _plugin.show(
         id: id,
-        title: 'Входящий звонок',
+        title: video ? 'Входящий видеозвонок' : 'Входящий звонок',
         body: '$peerName звонит',
         notificationDetails: NotificationDetails(
           linux: LinuxNotificationDetails(
@@ -449,21 +453,24 @@ class SystemNotifications {
   }
 
   /// Запускает foreground service активного звонка Android (Модуль 5):
-  /// тип `microphone` (микрофон и процесс не заморозит система, пока идёт
-  /// разговор) + постоянное уведомление «Активный звонок · X» с кнопкой
-  /// «Завершить». На других платформах — no-op.
+  /// тип `microphone`, для видеозвонка ([video]) — `camera|microphone`
+  /// (микрофон/камера и процесс не заморозит система, пока идёт разговор) +
+  /// постоянное уведомление «Активный звонок · X» с кнопкой «Завершить».
+  /// На других платформах — no-op.
   ///
   /// Вызывать только с переднего плана: Android 14+ запрещает старт FGS типа
   /// `microphone` из фона (нативная сторона ошибку старта логирует).
   static Future<void> startCallForeground({
     required String callId,
     required String peerName,
+    bool video = false,
   }) async {
     if (!isAndroid) return;
     try {
       await _callChannel.invokeMethod<void>('startCallForeground', {
         'callId': callId,
         'peerName': peerName,
+        'video': video,
       });
     } catch (e) {
       debugPrint('SystemNotifications startCallForeground error: $e');

@@ -20,6 +20,9 @@ class _FakeRtc implements CallRtc {
   void Function(webrtc.MediaStream stream)? onRemoteStream;
 
   @override
+  void Function()? onRemoteVideo;
+
+  @override
   void Function(String state)? onConnectionState;
 
   final List<String> calls = <String>[];
@@ -36,10 +39,66 @@ class _FakeRtc implements CallRtc {
   /// Эмулировать ошибку платформы при mute (проверка «не роняем звонок»).
   bool throwOnMute = false;
 
+  /// Последний запуск локальных медиа: запрашивалось ли видео.
+  bool? lastVideo;
+
+  /// Сколько раз запускали медиа с `video: true`.
+  int videoStarts = 0;
+
+  /// Камера «недоступна»: `startLocalMedia(video: true)` бросает ошибку.
+  bool throwOnVideoStart = false;
+
+  /// Камера не даёт видеотрек (захват прошёл, трека нет).
+  bool provideVideoTrack = true;
+
+  bool _hasLocalVideo = false;
+  String _cameraFacing = kCameraUser;
+
+  /// Последнее значение [setVideoEnabled] и число вызовов.
+  bool? lastVideoEnabled;
+  int videoEnableCalls = 0;
+
+  int switchCameraCalls = 0;
+
   @override
-  Future<void> startLocalAudio() async {
+  bool get hasLocalVideoTrack => _hasLocalVideo;
+
+  @override
+  String get cameraFacing => _cameraFacing;
+
+  @override
+  webrtc.RTCVideoRenderer? get localRenderer => null;
+
+  @override
+  webrtc.RTCVideoRenderer? get remoteRenderer => null;
+
+  @override
+  Future<void> startLocalMedia({bool video = false}) async {
     audioStarts++;
-    calls.add('startLocalAudio');
+    lastVideo = video;
+    calls.add('startLocalMedia');
+    if (video) {
+      videoStarts++;
+      if (throwOnVideoStart) throw StateError('камера недоступна');
+      _hasLocalVideo = provideVideoTrack;
+    } else {
+      _hasLocalVideo = false;
+    }
+  }
+
+  @override
+  Future<void> setVideoEnabled(bool enabled) async {
+    videoEnableCalls++;
+    lastVideoEnabled = enabled;
+  }
+
+  @override
+  Future<String> switchCamera() async {
+    switchCameraCalls++;
+    _cameraFacing = _cameraFacing == kCameraUser
+        ? kCameraEnvironment
+        : kCameraUser;
+    return _cameraFacing;
   }
 
   /// Сколько раз «закрепляли» аудио-менеджер (pinAudio).
@@ -140,6 +199,9 @@ class _FakeRtc implements CallRtc {
 
   /// Событие платформы: состояние соединения (`connected`, `failed`, ...).
   void emitState(String st) => onConnectionState?.call(st);
+
+  /// Событие платформы: пришёл видеотрек собеседника.
+  void emitRemoteVideo() => onRemoteVideo?.call();
 }
 
 class _Harness {
@@ -163,6 +225,8 @@ _Harness _harness({
   Duration statsInterval = const Duration(milliseconds: 10),
   Duration connectionPathDelay = const Duration(milliseconds: 10),
   void Function(String line)? onStats,
+  bool provideVideoTrack = true,
+  bool throwOnVideoStart = false,
 }) {
   final h = _Harness();
   h.service = CallService(
@@ -172,7 +236,9 @@ _Harness _harness({
     },
     createRtc: (cfg) {
       final rtc = _FakeRtc()
-        ..emitIceOnLocalDescription = emitIceOnLocalDescription;
+        ..emitIceOnLocalDescription = emitIceOnLocalDescription
+        ..provideVideoTrack = provideVideoTrack
+        ..throwOnVideoStart = throwOnVideoStart;
       h.rtcs.add(rtc);
       return rtc;
     },
@@ -291,7 +357,7 @@ void main() {
       // dispose PeerConnection) — закрепляем его до отправки offer.
       expect(rtc.pinCalls, greaterThanOrEqualTo(1));
       final pin = rtc.calls.indexOf('pinAudio');
-      final audio = rtc.calls.indexOf('startLocalAudio');
+      final audio = rtc.calls.indexOf('startLocalMedia');
       final offer = rtc.calls.indexOf('createOffer');
       expect(audio, greaterThanOrEqualTo(0));
       expect(pin, greaterThan(audio));
@@ -436,7 +502,7 @@ void main() {
       final rtc = h.rtcs.single;
       // pinAudio — после старта микрофона и до setRemoteDescription/answer.
       final pin = rtc.calls.indexOf('pinAudio');
-      expect(pin, greaterThan(rtc.calls.indexOf('startLocalAudio')));
+      expect(pin, greaterThan(rtc.calls.indexOf('startLocalMedia')));
       expect(pin, lessThan(rtc.calls.indexOf('setRemote:offer')));
     });
 
@@ -1082,6 +1148,235 @@ void main() {
     test('FlutterCallRtc.connectionPath без соединения → null', () async {
       final rtc = FlutterCallRtc(<String, dynamic>{});
       expect(await rtc.connectionPath(), isNull);
+    });
+  });
+
+  group('видеозвонок (Модуль 2)', () {
+    Map<String, dynamic> videoOffer([String callId = 'v-1']) =>
+        <String, dynamic>{
+          'type': 'call_offer',
+          'call_id': callId,
+          'from': 'bob',
+          'sdp': _sdp,
+          'video': true,
+        };
+
+    Map<String, dynamic> answerFrame(String? callId, {bool video = false}) =>
+        <String, dynamic>{
+          'type': 'call_answer',
+          'call_id': callId,
+          'sdp': _sdp,
+          if (video) 'video': true,
+        };
+
+    test('startCall(video: true): медиа с камерой, offer с флагом', () async {
+      final h = _harness();
+      await h.service.startCall('bob', video: true);
+
+      final rtc = h.rtcs.single;
+      expect(rtc.lastVideo, isTrue);
+      expect(rtc.videoStarts, 1);
+      final offer = h.framesOf('call_offer').single;
+      expect(offer['video'], isTrue);
+      final snap = h.service.snapshot;
+      expect(snap.videoCall, isTrue);
+      expect(snap.videoEnabled, isTrue);
+      expect(snap.localVideoActive, isTrue);
+      expect(snap.cameraFacing, kCameraUser);
+    });
+
+    test('startCall() без видео: флага video в call_offer нет', () async {
+      final h = _harness();
+      await h.service.startCall('bob');
+
+      final offer = h.framesOf('call_offer').single;
+      expect(offer.containsKey('video'), isFalse);
+      expect(h.rtcs.single.lastVideo, isFalse);
+      final snap = h.service.snapshot;
+      expect(snap.videoCall, isFalse);
+      expect(snap.videoEnabled, isFalse);
+      expect(snap.localVideoActive, isFalse);
+    });
+
+    test('startCall(video: true): камера не дала трек → аудио', () async {
+      final h = _harness(provideVideoTrack: false);
+      await h.service.startCall('bob', video: true);
+
+      final offer = h.framesOf('call_offer').single;
+      expect(offer.containsKey('video'), isFalse);
+      final snap = h.service.snapshot;
+      expect(snap.videoCall, isFalse);
+      expect(snap.videoEnabled, isFalse);
+      expect(snap.localVideoActive, isFalse);
+    });
+
+    test(
+      'входящий видеозвонок: ringing с videoCall, камера после accept',
+      () async {
+        final h = _harness();
+        h.service.handleIncomingOffer(videoOffer());
+
+        expect(h.service.state, CallState.ringing);
+        expect(h.service.snapshot.videoCall, isTrue);
+        // Камеру не включаем, пока не приняли.
+        expect(h.service.snapshot.videoEnabled, isFalse);
+        expect(h.rtcs, isEmpty);
+
+        await h.service.acceptCall();
+
+        expect(h.rtcs.single.lastVideo, isTrue);
+        expect(h.rtcs.single.videoStarts, 1);
+        final answer = h.framesOf('call_answer').single;
+        expect(answer['video'], isTrue);
+        final snap = h.service.snapshot;
+        expect(snap.videoCall, isTrue);
+        expect(snap.videoEnabled, isTrue);
+        expect(snap.localVideoActive, isTrue);
+      },
+    );
+
+    test('входящий аудиозвонок: answer без флага video', () async {
+      final h = _harness();
+      h.service.handleIncomingOffer(<String, dynamic>{
+        'type': 'call_offer',
+        'call_id': 'a-1',
+        'from': 'bob',
+        'sdp': _sdp,
+      });
+      await h.service.acceptCall();
+
+      expect(h.rtcs.single.lastVideo, isFalse);
+      final answer = h.framesOf('call_answer').single;
+      expect(answer.containsKey('video'), isFalse);
+      final snap = h.service.snapshot;
+      expect(snap.videoCall, isFalse);
+      expect(snap.videoEnabled, isFalse);
+    });
+
+    test('входящий видеозвонок, камера недоступна → аудио', () async {
+      final h = _harness(throwOnVideoStart: true);
+      h.service.handleIncomingOffer(videoOffer());
+      await h.service.acceptCall();
+
+      final rtc = h.rtcs.single;
+      // Первая попытка — с камерой (упала), вторая — только звук.
+      expect(rtc.videoStarts, 1);
+      expect(rtc.audioStarts, 2);
+      expect(rtc.lastVideo, isFalse);
+      final answer = h.framesOf('call_answer').single;
+      expect(answer.containsKey('video'), isFalse);
+      final snap = h.service.snapshot;
+      expect(snap.videoCall, isFalse);
+      expect(snap.videoEnabled, isFalse);
+      expect(snap.localVideoActive, isFalse);
+      // Входящий звонок остаётся в ringing до ICE-соединения (звонок жив).
+      expect(h.service.state, CallState.ringing);
+    });
+
+    test('call_answer без video: видеозвонок деградирует до аудио', () async {
+      final h = _harness();
+      await h.service.startCall('bob', video: true);
+      await h.service.handleAnswer(answerFrame(h.service.callId));
+
+      expect(h.rtcs.single.lastVideoEnabled, isFalse);
+      expect(h.rtcs.single.lastRemoteSdp, _sdp);
+      final snap = h.service.snapshot;
+      expect(snap.videoCall, isFalse);
+      expect(snap.videoEnabled, isFalse);
+      // Звонок продолжается (аудио), не завершён.
+      expect(h.service.state, CallState.calling);
+      expect(h.framesOf('call_end'), isEmpty);
+    });
+
+    test('call_answer с video: true — видео остаётся', () async {
+      final h = _harness();
+      await h.service.startCall('bob', video: true);
+      await h.service.handleAnswer(answerFrame(h.service.callId, video: true));
+
+      expect(h.rtcs.single.videoEnableCalls, 0);
+      final snap = h.service.snapshot;
+      expect(snap.videoCall, isTrue);
+      expect(snap.videoEnabled, isTrue);
+    });
+
+    test('setVideoEnabled(false): трек выключен, звонок жив', () async {
+      final h = _harness();
+      await h.service.startCall('bob', video: true);
+      await h.service.setVideoEnabled(false);
+
+      expect(h.rtcs.single.lastVideoEnabled, isFalse);
+      expect(h.rtcs.single.videoEnableCalls, 1);
+      var snap = h.service.snapshot;
+      // Тип звонка не меняется — камеру можно включить обратно.
+      expect(snap.videoCall, isTrue);
+      expect(snap.videoEnabled, isFalse);
+      expect(h.service.state, CallState.calling);
+
+      await h.service.setVideoEnabled(true);
+      expect(h.rtcs.single.lastVideoEnabled, isTrue);
+      snap = h.service.snapshot;
+      expect(snap.videoCall, isTrue);
+      expect(snap.videoEnabled, isTrue);
+    });
+
+    test('setVideoEnabled в аудиозвонке — no-op', () async {
+      final h = _harness();
+      await h.service.startCall('bob');
+      await h.service.setVideoEnabled(false);
+      await h.service.setVideoEnabled(true);
+
+      expect(h.rtcs.single.videoEnableCalls, 0);
+      final snap = h.service.snapshot;
+      expect(snap.videoCall, isFalse);
+      expect(snap.videoEnabled, isFalse);
+    });
+
+    test('switchCamera: направление камеры меняется в снимке', () async {
+      final h = _harness();
+      await h.service.startCall('bob', video: true);
+
+      await h.service.switchCamera();
+      expect(h.rtcs.single.switchCameraCalls, 1);
+      expect(h.service.snapshot.cameraFacing, kCameraEnvironment);
+      expect(h.service.cameraFacing, kCameraEnvironment);
+
+      await h.service.switchCamera();
+      expect(h.rtcs.single.switchCameraCalls, 2);
+      expect(h.service.snapshot.cameraFacing, kCameraUser);
+    });
+
+    test('switchCamera в аудиозвонке — no-op', () async {
+      final h = _harness();
+      await h.service.startCall('bob');
+      await h.service.switchCamera();
+
+      expect(h.rtcs.single.switchCameraCalls, 0);
+      expect(h.service.snapshot.cameraFacing, kCameraUser);
+    });
+
+    test('удалённый видеотрек: remoteVideoActive в снимке', () async {
+      final h = _harness();
+      await h.service.startCall('bob', video: true);
+      expect(h.service.snapshot.remoteVideoActive, isFalse);
+
+      h.rtcs.single.emitRemoteVideo();
+
+      expect(h.service.snapshot.remoteVideoActive, isTrue);
+    });
+
+    test('завершение звонка сбрасывает видео-флаги', () async {
+      final h = _harness();
+      await h.service.startCall('bob', video: true);
+      h.rtcs.single.emitRemoteVideo();
+      await h.service.switchCamera();
+      await h.service.endCall();
+
+      final snap = h.service.snapshot;
+      expect(snap.videoCall, isFalse);
+      expect(snap.videoEnabled, isFalse);
+      expect(snap.localVideoActive, isFalse);
+      expect(snap.remoteVideoActive, isFalse);
+      expect(snap.cameraFacing, kCameraUser);
     });
   });
 }

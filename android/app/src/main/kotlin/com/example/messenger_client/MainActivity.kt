@@ -113,6 +113,7 @@ class MainActivity : FlutterActivity() {
                         val callId = call.argument<String>("callId") ?: ""
                         val peerName = call.argument<String>("peerName") ?: ""
                         val avatarPath = call.argument<String>("avatarPath")
+                        val video = call.argument<Boolean>("video") ?: false
                         if (callId.isEmpty()) {
                             result.error("bad_args", "callId is required", null)
                         } else {
@@ -121,6 +122,7 @@ class MainActivity : FlutterActivity() {
                                 callId,
                                 peerName,
                                 avatarPath,
+                                video,
                             )
                             result.success(null)
                         }
@@ -176,10 +178,11 @@ class MainActivity : FlutterActivity() {
                 "startCallForeground" -> {
                     val callId = call.argument<String>("callId") ?: ""
                     val peerName = call.argument<String>("peerName") ?: ""
+                    val video = call.argument<Boolean>("video") ?: false
                     if (callId.isEmpty()) {
                         result.error("bad_args", "callId is required", null)
                     } else {
-                        TihoCallService.start(this, callId, peerName)
+                        TihoCallService.start(this, callId, peerName, video)
                         result.success(null)
                     }
                 }

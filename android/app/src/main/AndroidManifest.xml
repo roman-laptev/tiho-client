@@ -17,6 +17,9 @@
          Без RECORD_AUDIO getUserMedia не откроет микрофон. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <!-- Видеозвонки (Модуль 5): захват камеры. Рантайм-запрос делает
+         flutter_webrtc внутри getUserMedia (перед PeerConnection). -->
+    <uses-permission android:name="android.permission.CAMERA"/>
     <!-- Bluetooth-гарнитуры (Android 12+): без BLUETOOTH_CONNECT маршрутизация
          звука звонка на Bluetooth-наушники недоступна (flutter_webrtc /
          AudioSwitch). BLUETOOTH — для Android 11 и ниже, там разрешение
@@ -31,6 +34,9 @@
          FOREGROUND_SERVICE_MICROPHONE. Тип phoneCall не берём: он требует
          роли системной звонилки (MANAGE_OWN_CALLS). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <!-- Видеозвонок (docs/video/07): FGS типа camera требует отдельное
+         разрешение на Android 14+. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA"/>
     <!-- Датчик приближения (Модуль 5): PROXIMITY_SCREEN_OFF_WAKE_LOCK гасит
          экран, пока телефон у уха во время разговора (см. TihoProximityLock).
          Разрешение установочное, рантайм-запроса не требует. -->
@@ -75,13 +81,14 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
         <!-- Активный звонок (Модуль 5): foreground service типа microphone
-             держит захват микрофона и не даёт системе заморозить процесс, пока
-             идёт разговор. Стартует только с переднего плана (ограничение
-             Android 14+ для типа microphone). -->
+             (видеозвонок — microphone|camera) держит захват микрофона/камеры
+             и не даёт системе заморозить процесс, пока идёт разговор.
+             Стартует только с переднего плана (ограничение Android 14+ для
+             типов microphone/camera). -->
         <service
             android:name=".TihoCallService"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:foregroundServiceType="microphone|camera" />
         <!-- Кнопки уведомлений о звонке: «Отклонить» у входящего (Модуль 4) и
              «Завершить» у активного (Модуль 5) — только внутренние broadcast'ы
              PendingIntent'ов. -->

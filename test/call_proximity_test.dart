@@ -28,11 +28,16 @@ class _TestCallNotifier extends CallNotifier {
 }
 
 /// Снимок звонка (1:1, собеседник `alice`).
-CallSnapshot _snap(CallState state, {bool speakerOn = false}) => CallSnapshot(
+CallSnapshot _snap(
+  CallState state, {
+  bool speakerOn = false,
+  bool videoCall = false,
+}) => CallSnapshot(
   state: state,
   callId: 'c-1',
   peerId: 'alice',
   speakerOn: speakerOn,
+  videoCall: videoCall,
 );
 
 /// Контейнер с подменёнными провайдерами: профили — из памяти, БД не нужна.
@@ -148,6 +153,40 @@ void main() {
 
       expect(proximityCalls(calls), isEmpty);
     });
+
+    test('видеозвонок датчик приближения не включает (инвариант 6)', () async {
+      usePlatform(TargetPlatform.android);
+      final calls = _mockCallChannel();
+      final c = _container();
+
+      final n = c.read(callProvider.notifier);
+      // Набор и разговор видеозвонка: пользователь смотрит на экран.
+      n.debugEmitSnapshot(_snap(CallState.calling, videoCall: true));
+      n.debugEmitSnapshot(_snap(CallState.connected, videoCall: true));
+      await _settle();
+
+      expect(proximityCalls(calls), isEmpty);
+    });
+
+    test(
+      'переход аудио → видео отпускает датчик (connected с videoCall)',
+      () async {
+        usePlatform(TargetPlatform.android);
+        final calls = _mockCallChannel();
+        final c = _container();
+
+        final n = c.read(callProvider.notifier);
+        n.debugEmitSnapshot(_snap(CallState.connected));
+        await _settle();
+        n.debugEmitSnapshot(_snap(CallState.connected, videoCall: true));
+        await _settle();
+
+        expect(proximityCalls(calls), [
+          'enableProximityLock',
+          'disableProximityLock',
+        ]);
+      },
+    );
 
     test(
       'повторные снимки connected (тот же режим) канал не дёргают',

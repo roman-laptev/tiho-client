@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' as webrtc;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/call_service.dart';
@@ -166,7 +167,7 @@ class CallNotifier extends Notifier<CallSnapshot> {
     // Активный звонок: FGS типа microphone, пока идёт разговор.
     _syncCallForeground(prev, snap);
     // Датчик приближения: экран гаснет у уха, пока идёт разговор с телефона
-    // (не на громкой связи).
+    // (не на громкой связи и не в видеозвонке — инвариант 6).
     _syncProximityLock(snap);
     if (snap.state == CallState.ringing && snap.incoming) {
       // Уведомление — только когда приложение не на переднем плане
@@ -192,7 +193,12 @@ class CallNotifier extends Notifier<CallSnapshot> {
     if (!_isBackground()) return;
     final profiles = ref.read(profilesProvider).value;
     final name = profiles == null ? peerId : displayNameOf(profiles, peerId);
-    await SystemNotifications.showCall(callId: callId, peerName: name);
+    await SystemNotifications.showCall(
+      callId: callId,
+      peerName: name,
+      // Видеозвонок: «Входящий видеозвонок» (docs/video/06, Модуль 4).
+      video: snap.videoCall,
+    );
   }
 
   /// Android: foreground service «Активный звонок» (тип `microphone`) живёт
@@ -223,21 +229,25 @@ class CallNotifier extends Notifier<CallSnapshot> {
     await SystemNotifications.startCallForeground(
       callId: callId,
       peerName: name,
+      // Видеозвонок: FGS-тип `camera|microphone` (docs/video/07, Модуль 5).
+      video: snap.videoCall,
     );
   }
 
   /// Android: датчик приближения (`PROXIMITY_SCREEN_OFF_WAKE_LOCK`) держим,
-  /// только пока идёт набор (`calling`) или звонок соединён (`connected`) и не
-  /// включена громкая связь. Телефон у уха — экран гаснет; убрали от уха —
-  /// возвращается. Во входящем (`ringing`) датчик НЕ берём: экран должен
-  /// оставаться активным, чтобы было видно, кто звонит, и можно было нажать
-  /// «Принять»/«Отклонить». Наушники/Bluetooth нативная сторона проверяет сама
-  /// (`TihoProximityLock`), поэтому здесь достаточно состояния снимка.
+  /// только пока идёт набор (`calling`) или звонок соединён (`connected`), не
+  /// включена громкая связь и это не видеозвонок (инвариант 6: в видеозвонке
+  /// пользователь смотрит на экран — гасить его нельзя). Телефон у уха —
+  /// экран гаснет; убрали от уха — возвращается. Во входящем (`ringing`)
+  /// датчик НЕ берём: экран должен оставаться активным, чтобы было видно, кто
+  /// звонит, и можно было нажать «Принять»/«Отклонить». Наушники/Bluetooth
+  /// нативная сторона проверяет сама (`TihoProximityLock`), поэтому здесь
+  /// достаточно состояния снимка.
   void _syncProximityLock(CallSnapshot snap) {
     if (!SystemNotifications.isAndroid) return;
     final active =
         snap.state == CallState.calling || snap.state == CallState.connected;
-    final want = active && !snap.speakerOn;
+    final want = active && !snap.speakerOn && !snap.videoCall;
     if (want == _proximityLock) return;
     _proximityLock = want;
     if (want) {
@@ -305,8 +315,17 @@ class CallNotifier extends Notifier<CallSnapshot> {
     );
   }
 
-  /// Начать исходящий звонок [peerId] (1:1, только голос).
-  Future<void> startCall(String peerId) => _svc.startCall(peerId);
+  /// Рендерер локального превью камеры текущего звонка (для `RTCVideoView`);
+  /// null — видеозвонка нет или превью ещё не создано.
+  webrtc.RTCVideoRenderer? get localRenderer => _service?.localRenderer;
+
+  /// Рендерер видео собеседника (для `RTCVideoView`); null — видеотрек ещё не
+  /// приходил.
+  webrtc.RTCVideoRenderer? get remoteRenderer => _service?.remoteRenderer;
+
+  /// Начать исходящий звонок [peerId] (1:1): [video] — видеозвонок.
+  Future<void> startCall(String peerId, {bool video = false}) =>
+      _svc.startCall(peerId, video: video);
 
   /// Принять входящий звонок (кнопка «Принять»). Рингтон глохнет сразу:
   /// состояние ещё `ringing`, пока не поднято соединение (`connected`).
@@ -338,6 +357,20 @@ class CallNotifier extends Notifier<CallSnapshot> {
     final svc = _service;
     if (svc == null) return;
     await svc.setSpeakerphoneOn(enabled);
+  }
+
+  /// Кнопка «Камера» в UI: включить/выключить видео-трек (звонок не рвётся).
+  Future<void> setVideoEnabled(bool enabled) async {
+    final svc = _service;
+    if (svc == null) return;
+    await svc.setVideoEnabled(enabled);
+  }
+
+  /// Кнопка «Переключить камеру» в UI (Android): фронтальная ↔ тыловая.
+  Future<void> switchCamera() async {
+    final svc = _service;
+    if (svc == null) return;
+    await svc.switchCamera();
   }
 
   /// Подать снимок в обработчик так, как это делает [CallService] — только

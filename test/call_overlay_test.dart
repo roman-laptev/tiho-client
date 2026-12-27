@@ -1,19 +1,34 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' as webrtc;
 import 'package:messenger_client/providers/call_provider.dart';
 import 'package:messenger_client/services/call_service.dart';
 import 'package:messenger_client/widgets/call_overlay.dart';
 
-/// Тесты экрана звонка (Модуль 4): входящий/исходящий/активный/завершён.
+/// Тесты экрана звонка (Модуль 4): входящий/исходящий/активный/завершён,
+/// видеозвонок (Модуль 3): удалённое видео, PiP превью, кнопки камеры.
 ///
 /// `callProvider` подменяется фейковым notifier'ом (без WebSocket и WebRTC):
 /// он отдаёт заданный снимок и записывает нажатия кнопок.
 class _FakeCallNotifier extends CallNotifier {
-  _FakeCallNotifier(this.initial) : _current = initial;
+  _FakeCallNotifier(this.initial, {this.local, this.remote})
+    : _current = initial;
 
   final CallSnapshot initial;
   CallSnapshot _current;
+
+  /// Рендереры видео звонка. Настоящие `RTCVideoRenderer` без `initialize()`:
+  /// `RTCVideoView` тогда рисует пустой контейнер, платформенные каналы не
+  /// трогаются; для теста UI этого достаточно.
+  final webrtc.RTCVideoRenderer? local;
+  final webrtc.RTCVideoRenderer? remote;
+
+  @override
+  webrtc.RTCVideoRenderer? get localRenderer => local;
+
+  @override
+  webrtc.RTCVideoRenderer? get remoteRenderer => remote;
 
   /// Нажатия кнопок: `accept`, `reject`, `end`, `mute:true`, `speaker:true`.
   final List<String> actions = <String>[];
@@ -43,6 +58,13 @@ class _FakeCallNotifier extends CallNotifier {
   @override
   Future<void> setSpeakerphoneOn(bool enabled) async =>
       actions.add('speaker:$enabled');
+
+  @override
+  Future<void> setVideoEnabled(bool enabled) async =>
+      actions.add('video:$enabled');
+
+  @override
+  Future<void> switchCamera() async => actions.add('switchcam');
 }
 
 /// Снимок звонка с указанным состоянием (по умолчанию 1:1 с `alice`).
@@ -54,6 +76,11 @@ CallSnapshot _snap(
   DateTime? connectedAt,
   bool muted = false,
   bool speakerOn = false,
+  bool videoCall = false,
+  bool videoEnabled = false,
+  String cameraFacing = kCameraUser,
+  bool remoteVideoActive = false,
+  bool localVideoActive = false,
   CallConnectionPath? connectionPath,
 }) => CallSnapshot(
   state: state,
@@ -64,6 +91,11 @@ CallSnapshot _snap(
   connectedAt: connectedAt,
   muted: muted,
   speakerOn: speakerOn,
+  videoCall: videoCall,
+  videoEnabled: videoEnabled,
+  cameraFacing: cameraFacing,
+  localVideoActive: localVideoActive,
+  remoteVideoActive: remoteVideoActive,
   connectionPath: connectionPath,
 );
 
@@ -293,6 +325,392 @@ void main() {
     n.update(_snap(CallState.ringing, incoming: true, callId: 'c-2'));
     await tester.pump();
     expect(find.text('звонит…'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  // --- Видеозвонок (docs/video/05, Модуль 3) ---
+
+  /// Рендереры видео для теста (без initialize: платформа не нужна).
+  ({webrtc.RTCVideoRenderer local, webrtc.RTCVideoRenderer remote})
+  newRenderers() {
+    final local = webrtc.RTCVideoRenderer();
+    final remote = webrtc.RTCVideoRenderer();
+    addTearDown(local.dispose);
+    addTearDown(remote.dispose);
+    return (local: local, remote: remote);
+  }
+
+  testWidgets(
+    'видеозвонок: удалённое видео на весь экран, превью и кнопки (Linux)',
+    variant: linuxOnly,
+    (tester) async {
+      final r = newRenderers();
+      final n = _FakeCallNotifier(
+        _snap(
+          CallState.connected,
+          connectedAt: DateTime.now(),
+          videoCall: true,
+          videoEnabled: true,
+          localVideoActive: true,
+          remoteVideoActive: true,
+        ),
+        local: r.local,
+        remote: r.remote,
+      );
+      await tester.pumpWidget(_app(n));
+
+      expect(find.byKey(const Key('call-remote-video')), findsOneWidget);
+      expect(find.byKey(const Key('call-local-video')), findsOneWidget);
+      expect(find.byKey(const Key('call-remote-placeholder')), findsNothing);
+      expect(find.byKey(const Key('call-video-header')), findsOneWidget);
+      expect(find.text('Видеозвонок'), findsOneWidget);
+      expect(find.byKey(const Key('call-mute')), findsOneWidget);
+      expect(find.byKey(const Key('call-video-toggle')), findsOneWidget);
+      expect(find.byKey(const Key('call-hangup')), findsOneWidget);
+      // Переключение камеры и «Динамик» — только Android.
+      expect(find.byKey(const Key('call-switch-camera')), findsNothing);
+      expect(find.byKey(const Key('call-speaker')), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('видеозвонок: пока нет удалённого трека — заглушка с именем', (
+    tester,
+  ) async {
+    final r = newRenderers();
+    final n = _FakeCallNotifier(
+      _snap(
+        CallState.connected,
+        connectedAt: DateTime.now(),
+        videoCall: true,
+        videoEnabled: true,
+        localVideoActive: true,
+      ),
+      local: r.local,
+      remote: r.remote,
+    );
+    await tester.pumpWidget(_app(n));
+
+    expect(find.byKey(const Key('call-remote-placeholder')), findsOneWidget);
+    expect(find.byKey(const Key('call-remote-video')), findsNothing);
+    // Имя собеседника в заглушке (и в шапке — поэтому ищем внутри заглушки).
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('call-remote-placeholder')),
+        matching: find.text('alice'),
+      ),
+      findsOneWidget,
+    );
+    // Своё превью есть и без удалённого видео.
+    expect(find.byKey(const Key('call-local-video')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('кнопка «Камера»: выключение камеры скрывает превью', (
+    tester,
+  ) async {
+    final r = newRenderers();
+    final n = _FakeCallNotifier(
+      _snap(
+        CallState.connected,
+        connectedAt: DateTime.now(),
+        videoCall: true,
+        videoEnabled: true,
+        remoteVideoActive: true,
+      ),
+      local: r.local,
+      remote: r.remote,
+    );
+    await tester.pumpWidget(_app(n));
+    expect(find.byKey(const Key('call-local-video')), findsOneWidget);
+
+    // Камера выключена: превью нет, иконка videocam_off, подпись «Камера выкл».
+    n.update(
+      _snap(
+        CallState.connected,
+        connectedAt: DateTime.now(),
+        videoCall: true,
+        videoEnabled: false,
+        remoteVideoActive: true,
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const Key('call-local-video')), findsNothing);
+    expect(find.byIcon(Icons.videocam_off), findsOneWidget);
+    expect(find.text('Камера выкл'), findsOneWidget);
+
+    // Нажатие просит включить камеру обратно.
+    await tester.tap(find.byKey(const Key('call-video-toggle')));
+    await tester.pump();
+    expect(n.actions, ['video:true']);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'Android: кнопки «Переключить» и «Динамик»; превью зеркалится',
+    variant: androidOnly,
+    (tester) async {
+      final r = newRenderers();
+      final n = _FakeCallNotifier(
+        _snap(
+          CallState.connected,
+          connectedAt: DateTime.now(),
+          videoCall: true,
+          videoEnabled: true,
+          localVideoActive: true,
+        ),
+        local: r.local,
+        remote: r.remote,
+      );
+      await tester.pumpWidget(_app(n));
+
+      expect(find.byKey(const Key('call-switch-camera')), findsOneWidget);
+      expect(find.byKey(const Key('call-speaker')), findsOneWidget);
+      // Фронтальная камера — зеркальное превью.
+      webrtc.RTCVideoView pipView() => tester.widget<webrtc.RTCVideoView>(
+        find.byKey(const Key('call-local-video-view')),
+      );
+      expect(pipView().mirror, isTrue);
+
+      await tester.tap(find.byKey(const Key('call-switch-camera')));
+      await tester.pump();
+      expect(n.actions, ['switchcam']);
+
+      // Тыловая камера — без зеркала.
+      n.update(
+        _snap(
+          CallState.connected,
+          connectedAt: DateTime.now(),
+          videoCall: true,
+          videoEnabled: true,
+          cameraFacing: kCameraEnvironment,
+          localVideoActive: true,
+        ),
+      );
+      await tester.pump();
+      expect(pipView().mirror, isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('превью: по умолчанию справа сверху, перетаскивание и snap', (
+    tester,
+  ) async {
+    final r = newRenderers();
+    final n = _FakeCallNotifier(
+      _snap(
+        CallState.connected,
+        connectedAt: DateTime.now(),
+        videoCall: true,
+        videoEnabled: true,
+        localVideoActive: true,
+        remoteVideoActive: true,
+      ),
+      local: r.local,
+      remote: r.remote,
+    );
+    await tester.pumpWidget(_app(n));
+
+    AnimatedPositioned pip() => tester.widget<AnimatedPositioned>(
+      find.byKey(const Key('call-local-video-pip')),
+    );
+    // По умолчанию — правый верхний угол (подальше от кнопок внизу).
+    final rightEdge = pip().left!;
+    expect(rightEdge, greaterThan(300));
+    expect(pip().top, 12);
+    expect(pip().width, 100);
+    expect(pip().height, 150);
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('call-local-video-view'))),
+    );
+    // Первый сдвиг преодолевает порог pan, дальше окно идёт за пальцем.
+    await gesture.moveBy(const Offset(-30, -20));
+    await tester.pump();
+    await gesture.moveBy(const Offset(-60, -40));
+    await tester.pump();
+    expect(pip().left, lessThan(rightEdge));
+
+    // Уводим далеко за левый верхний край — окно упирается в отступ.
+    await gesture.moveBy(const Offset(-800, -600));
+    await tester.pump();
+    expect(pip().left, 12);
+    expect(pip().top, 12);
+
+    // Отпустили — прилипает к ближайшему (левому верхнему) углу.
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(pip().left, 12);
+    expect(pip().top, 12);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'превью: после перетаскивания вниз-вправо липнет к нижнему углу',
+    (tester) async {
+      final r = newRenderers();
+      final n = _FakeCallNotifier(
+        _snap(
+          CallState.connected,
+          connectedAt: DateTime.now(),
+          videoCall: true,
+          videoEnabled: true,
+          localVideoActive: true,
+        ),
+        local: r.local,
+        remote: r.remote,
+      );
+      await tester.pumpWidget(_app(n));
+
+      AnimatedPositioned pip() => tester.widget<AnimatedPositioned>(
+        find.byKey(const Key('call-local-video-pip')),
+      );
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('call-local-video-view'))),
+      );
+      await gesture.moveBy(const Offset(0, 20));
+      await tester.pump();
+      await gesture.moveBy(const Offset(0, 400));
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      // Нижний правый угол: та же правая граница, но низ экрана.
+      expect(pip().left, greaterThan(300));
+      final screenHeight =
+          tester.view.physicalSize.height / tester.view.devicePixelRatio;
+      expect(pip().top! + pip().height!, lessThanOrEqualTo(screenHeight));
+      expect(pip().top!, greaterThan(300));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('исходящий видеозвонок: «Исходящий видеозвонок», Отменить', (
+    tester,
+  ) async {
+    final r = newRenderers();
+    final n = _FakeCallNotifier(
+      _snap(CallState.calling, videoCall: true, videoEnabled: true),
+      local: r.local,
+      remote: r.remote,
+    );
+    await tester.pumpWidget(_app(n));
+
+    expect(find.text('Исходящий видеозвонок'), findsOneWidget);
+    expect(find.byKey(const Key('call-remote-placeholder')), findsOneWidget);
+    expect(find.byKey(const Key('call-local-video')), findsOneWidget);
+    expect(find.byKey(const Key('call-cancel')), findsOneWidget);
+    expect(find.byKey(const Key('call-hangup')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('call-cancel')));
+    await tester.pump();
+    expect(n.actions, ['end']);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'аудиозвонок не меняется: видео-виджетов нет даже с рендерерами',
+    (tester) async {
+      final r = newRenderers();
+      final n = _FakeCallNotifier(
+        _snap(
+          CallState.connected,
+          connectedAt: DateTime.now(),
+          localVideoActive: true,
+          remoteVideoActive: true,
+        ),
+        local: r.local,
+        remote: r.remote,
+      );
+      await tester.pumpWidget(_app(n));
+
+      expect(find.byKey(const Key('call-remote-video')), findsNothing);
+      expect(find.byKey(const Key('call-local-video')), findsNothing);
+      expect(find.byKey(const Key('call-video-toggle')), findsNothing);
+      expect(find.byKey(const Key('call-mute')), findsOneWidget);
+      expect(find.byKey(const Key('call-hangup')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('видеозвонок: бейдж пути медиа — в левом нижнем углу', (
+    tester,
+  ) async {
+    final r = newRenderers();
+    final n = _FakeCallNotifier(
+      _snap(
+        CallState.connected,
+        connectedAt: DateTime.now(),
+        videoCall: true,
+        videoEnabled: true,
+        remoteVideoActive: true,
+        connectionPath: const CallConnectionPath(
+          localType: 'srflx',
+          remoteType: 'srflx',
+        ),
+      ),
+      local: r.local,
+      remote: r.remote,
+    );
+    await tester.pumpWidget(_app(n));
+
+    final badge = find.byKey(const Key('call-connection-path'));
+    expect(badge, findsOneWidget);
+    final positioned = tester.widget<Positioned>(
+      find.ancestor(of: badge, matching: find.byType(Positioned)).first,
+    );
+    expect(positioned.left, 12);
+    expect(positioned.right, isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  // --- Входящий видеозвонок (docs/video/06, Модуль 4) ---
+
+  testWidgets('входящий видеозвонок: «Входящий видеозвонок» и иконка камеры', (
+    tester,
+  ) async {
+    final n = _FakeCallNotifier(
+      _snap(CallState.ringing, incoming: true, videoCall: true),
+    );
+    await tester.pumpWidget(_app(n));
+
+    expect(find.text('Входящий видеозвонок'), findsOneWidget);
+    expect(find.text('Входящий звонок'), findsNothing);
+    expect(find.byIcon(Icons.videocam), findsOneWidget);
+    expect(find.text('звонит…'), findsOneWidget);
+    expect(find.byKey(const Key('call-accept')), findsOneWidget);
+    expect(find.byKey(const Key('call-decline')), findsOneWidget);
+    // Видео-UI (удалённое видео, превью) до принятия не показываем.
+    expect(find.byKey(const Key('call-remote-video')), findsNothing);
+    expect(find.byKey(const Key('call-local-video')), findsNothing);
+
+    // «Принять» — сервис сам захватит камеру (входящий offer с video).
+    await tester.tap(find.byKey(const Key('call-accept')));
+    await tester.pump();
+    expect(n.actions, ['accept']);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('входящий аудиозвонок: подпись без иконки камеры', (
+    tester,
+  ) async {
+    final n = _FakeCallNotifier(_snap(CallState.ringing, incoming: true));
+    await tester.pumpWidget(_app(n));
+
+    expect(find.text('Входящий звонок'), findsOneWidget);
+    expect(find.text('Входящий видеозвонок'), findsNothing);
+    expect(find.byIcon(Icons.videocam), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
   });

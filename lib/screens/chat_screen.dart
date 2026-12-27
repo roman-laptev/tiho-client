@@ -1803,7 +1803,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
               tooltip: 'Позвонить',
               onPressed: ref.watch(callProvider).isActive
                   ? null
-                  : () => ref.read(callProvider.notifier).startCall(opponentId),
+                  : () => ref
+                        .read(callProvider.notifier)
+                        .startCall(opponentId, video: false),
+            ),
+          // Видеокамера — видеозвонок 1:1 (docs/video/06, Модуль 4).
+          if (opponentId != null)
+            IconButton(
+              icon: const Icon(Icons.videocam),
+              tooltip: 'Видеозвонок',
+              onPressed: ref.watch(callProvider).isActive
+                  ? null
+                  : () => ref
+                        .read(callProvider.notifier)
+                        .startCall(opponentId, video: true),
             ),
           // Щит — отпечаток ключа собеседника (E2E, TOFU). Только для 1:1.
           if (opponentId != null)

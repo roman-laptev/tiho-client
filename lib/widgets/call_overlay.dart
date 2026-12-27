@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' as webrtc;
 
 import '../data/database.dart';
 import '../providers/call_provider.dart';
@@ -21,6 +23,10 @@ import 'user_avatar.dart';
 /// - [CallState.calling] (исходящий) — имя + Отменить;
 /// - [CallState.connected] — имя, таймер, Микрофон / Динамик / Завершить;
 /// - [CallState.ended] — плашка с причиной на 1.5 с, затем скрывается.
+///
+/// Видеозвонок ([CallSnapshot.videoCall]): удалённое видео на весь экран,
+/// своё — плавающим окном (перетаскивается, прилипает к углу), кнопки
+/// «Камера» и «Переключить камеру» (Android).
 class CallOverlay extends ConsumerWidget {
   const CallOverlay({super.key});
 
@@ -30,7 +36,14 @@ class CallOverlay extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final snapshot = ref.watch(callProvider);
-    return _CallFrame(snapshot: snapshot);
+    // Рендереры живут в сервисе звонка; снимок меняется при каждом их
+    // появлении, поэтому чтение без watch даёт актуальные значения.
+    final notifier = ref.read(callProvider.notifier);
+    return _CallFrame(
+      snapshot: snapshot,
+      localRenderer: notifier.localRenderer,
+      remoteRenderer: notifier.remoteRenderer,
+    );
   }
 }
 
@@ -61,11 +74,29 @@ String callEndReasonText(CallEndReason? reason) {
   }
 }
 
+/// Имя собеседника звонка из профилей (или «Неизвестный»).
+String _peerDisplayName(WidgetRef ref, String? peerId) {
+  final profiles =
+      ref.watch(profilesProvider).value ?? const <String, Profile>{};
+  final id = peerId ?? '';
+  return id.isEmpty ? 'Неизвестный' : displayNameOf(profiles, id);
+}
+
 /// Каркас оверлея: решает, что показать, и гасит плашку `ended`.
 class _CallFrame extends StatefulWidget {
-  const _CallFrame({required this.snapshot});
+  const _CallFrame({
+    required this.snapshot,
+    required this.localRenderer,
+    required this.remoteRenderer,
+  });
 
   final CallSnapshot snapshot;
+
+  /// Рендерер своего видео (превью, PiP); null — превью ещё нет.
+  final webrtc.RTCVideoRenderer? localRenderer;
+
+  /// Рендерер видео собеседника; null — видеотрек ещё не приходил.
+  final webrtc.RTCVideoRenderer? remoteRenderer;
 
   @override
   State<_CallFrame> createState() => _CallFrameState();
@@ -137,10 +168,37 @@ class _CallFrameState extends State<_CallFrame> {
           child: _CallBackdrop(child: _IncomingCallView(snapshot: s)),
         );
       case CallState.calling:
+        if (s.videoCall) {
+          return Positioned.fill(
+            child: _CallBackdrop(
+              fullBleed: true,
+              child: _VideoCallView(
+                snapshot: s,
+                localRenderer: widget.localRenderer,
+                remoteRenderer: widget.remoteRenderer,
+              ),
+            ),
+          );
+        }
         return Positioned.fill(
           child: _CallBackdrop(child: _OutgoingCallView(snapshot: s)),
         );
       case CallState.connected:
+        if (s.videoCall) {
+          return Positioned.fill(
+            child: _CallBackdrop(
+              fullBleed: true,
+              // Бейдж пути медиа — слева, чтобы не перекрывать превью справа.
+              badgeOnLeft: true,
+              connectionPath: s.connectionPath,
+              child: _VideoCallView(
+                snapshot: s,
+                localRenderer: widget.localRenderer,
+                remoteRenderer: widget.remoteRenderer,
+              ),
+            ),
+          );
+        }
         return Positioned.fill(
           child: _CallBackdrop(
             // Путь медиа (P2P/Relay) известен только в соединённом звонке.
@@ -154,12 +212,23 @@ class _CallFrameState extends State<_CallFrame> {
 
 /// Тёмный фон экрана звонка (не зависит от светлой/тёмной темы приложения).
 class _CallBackdrop extends StatelessWidget {
-  const _CallBackdrop({required this.child, this.connectionPath});
+  const _CallBackdrop({
+    required this.child,
+    this.connectionPath,
+    this.fullBleed = false,
+    this.badgeOnLeft = false,
+  });
 
   final Widget child;
 
   /// Путь медиа звонка (P2P/Relay) — показывается в углу, когда известен.
   final CallConnectionPath? connectionPath;
+
+  /// Видеозвонок: контент занимает весь экран (без центрирования и скролла).
+  final bool fullBleed;
+
+  /// Бейдж пути медиа — в левом нижнем углу (видеозвонок: справа превью).
+  final bool badgeOnLeft;
 
   @override
   Widget build(BuildContext context) {
@@ -177,19 +246,23 @@ class _CallBackdrop extends StatelessWidget {
           child: Stack(
             children: [
               // Прокрутка — страховка от переполнения при крупном шрифте.
-              Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 16,
+              if (fullBleed)
+                Positioned.fill(child: child)
+              else
+                Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 16,
+                    ),
+                    child: child,
                   ),
-                  child: child,
                 ),
-              ),
-              // Путь медиа — мелко в правом нижнем углу (не мешает кнопкам).
+              // Путь медиа — мелко в нижнем углу (не мешает кнопкам).
               if (connectionPath != null)
                 Positioned(
-                  right: 12,
+                  left: badgeOnLeft ? 12 : null,
+                  right: badgeOnLeft ? null : 12,
                   bottom: 8,
                   child: _ConnectionPathBadge(path: connectionPath!),
                 ),
@@ -236,12 +309,16 @@ class _CallBody extends ConsumerWidget {
     required this.caption,
     required this.status,
     required this.buttons,
+    this.captionIcon,
   });
 
   final String? peerId;
 
   /// Мелкая подпись над именем («Входящий звонок» / «Исходящий звонок»).
   final String caption;
+
+  /// Иконка перед подписью (видеозвонок — `Icons.videocam`).
+  final IconData? captionIcon;
 
   /// Строка под именем: «звонит…», «вызов…» или таймер длительности.
   final Widget status;
@@ -250,10 +327,8 @@ class _CallBody extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final profiles =
-        ref.watch(profilesProvider).value ?? const <String, Profile>{};
     final id = peerId ?? '';
-    final name = id.isEmpty ? 'Неизвестный' : displayNameOf(profiles, id);
+    final name = _peerDisplayName(ref, peerId);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -262,10 +337,19 @@ class _CallBody extends ConsumerWidget {
         else
           const Icon(Icons.person, size: 112, color: Colors.white38),
         const SizedBox(height: 20),
-        Text(
-          caption,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 14, color: Colors.white60),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (captionIcon != null) ...[
+              Icon(captionIcon, size: 16, color: Colors.white60),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              caption,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 14, color: Colors.white60),
+            ),
+          ],
         ),
         const SizedBox(height: 6),
         Text(
@@ -308,7 +392,9 @@ class _IncomingCallView extends ConsumerWidget {
     final notifier = ref.read(callProvider.notifier);
     return _CallBody(
       peerId: snapshot.peerId,
-      caption: 'Входящий звонок',
+      // Входящий видеозвонок: подпись с иконкой камеры (docs/video/06).
+      caption: snapshot.videoCall ? 'Входящий видеозвонок' : 'Входящий звонок',
+      captionIcon: snapshot.videoCall ? Icons.videocam : null,
       status: const _CallStatusText('звонит…'),
       buttons: [
         _CallButton(
@@ -402,6 +488,340 @@ class _ActiveCallView extends ConsumerWidget {
           ),
       ],
     );
+  }
+}
+
+/// Угол прилипания плавающего превью: левый верх.
+const int _pipTopLeft = 0;
+
+/// Угол прилипания плавающего превью: правый верх (по умолчанию).
+const int _pipTopRight = 1;
+
+/// Видеозвонок: удалённое видео на весь экран, своё — плавающим окном,
+/// кнопки управления внизу по центру.
+class _VideoCallView extends ConsumerWidget {
+  const _VideoCallView({
+    required this.snapshot,
+    required this.localRenderer,
+    required this.remoteRenderer,
+  });
+
+  final CallSnapshot snapshot;
+
+  /// Рендерер своего видео (превью); null — превью ещё нет.
+  final webrtc.RTCVideoRenderer? localRenderer;
+
+  /// Рендерер видео собеседника; null — видеотрек ещё не приходил.
+  final webrtc.RTCVideoRenderer? remoteRenderer;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final notifier = ref.read(callProvider.notifier);
+    final connected = snapshot.state == CallState.connected;
+    final muted = snapshot.muted;
+    final cameraOn = snapshot.videoEnabled;
+    final speakerOn = snapshot.speakerOn;
+    final hasRemote = snapshot.remoteVideoActive && remoteRenderer != null;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // Удалённое видео; пока трек не пришёл — заглушка (аватар + имя).
+        if (hasRemote)
+          webrtc.RTCVideoView(
+            remoteRenderer!,
+            key: const Key('call-remote-video'),
+            objectFit: webrtc.RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+          )
+        else
+          _RemoteVideoPlaceholder(snapshot: snapshot),
+        // Шапка: подпись, имя собеседника, статус/таймер.
+        Positioned(
+          top: 12,
+          left: 16,
+          right: 16,
+          child: _VideoCallHeader(snapshot: snapshot),
+        ),
+        // Своё видео — плавающее окно: перетаскивается, липнет к углу.
+        if (cameraOn && localRenderer != null)
+          _LocalVideoPip(
+            key: const Key('call-local-video'),
+            renderer: localRenderer!,
+            mirror: snapshot.cameraFacing == kCameraUser,
+          ),
+        // Кнопки — по центру внизу (не на всю ширину: превью может быть
+        // перетащено в нижний угол).
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 16,
+          child: Center(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _CallButton(
+                    key: const Key('call-mute'),
+                    icon: muted ? Icons.mic_off : Icons.mic,
+                    label: muted ? 'Включить звук' : 'Микрофон',
+                    color: muted ? Colors.white : _neutral,
+                    iconColor: muted ? _activeIcon : Colors.white,
+                    onPressed: () => notifier.setMicrophoneMuted(!muted),
+                  ),
+                  const SizedBox(width: 16),
+                  _CallButton(
+                    key: const Key('call-video-toggle'),
+                    icon: cameraOn ? Icons.videocam : Icons.videocam_off,
+                    label: cameraOn ? 'Камера' : 'Камера выкл',
+                    color: cameraOn ? Colors.white : _neutral,
+                    iconColor: cameraOn ? _activeIcon : Colors.white,
+                    onPressed: () => notifier.setVideoEnabled(!cameraOn),
+                  ),
+                  // Переключение камеры и громкая связь — только Android.
+                  if (SystemNotifications.isAndroid) ...[
+                    const SizedBox(width: 16),
+                    _CallButton(
+                      key: const Key('call-switch-camera'),
+                      icon: Icons.cameraswitch,
+                      label: 'Переключить',
+                      color: _neutral,
+                      onPressed: () => notifier.switchCamera(),
+                    ),
+                    const SizedBox(width: 16),
+                    _CallButton(
+                      key: const Key('call-speaker'),
+                      icon: speakerOn ? Icons.volume_up : Icons.volume_off,
+                      label: 'Динамик',
+                      color: speakerOn ? Colors.white : _neutral,
+                      iconColor: speakerOn ? _activeIcon : Colors.white,
+                      onPressed: () => notifier.setSpeakerphoneOn(!speakerOn),
+                    ),
+                  ],
+                  const SizedBox(width: 16),
+                  if (connected)
+                    _CallButton(
+                      key: const Key('call-hangup'),
+                      icon: Icons.call_end,
+                      label: 'Завершить',
+                      color: _red,
+                      onPressed: () => notifier.endCall(),
+                    )
+                  else
+                    _CallButton(
+                      key: const Key('call-cancel'),
+                      icon: Icons.call_end,
+                      label: 'Отменить',
+                      color: _red,
+                      onPressed: () => notifier.endCall(),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Шапка видеозвонка: подпись, имя собеседника и статус/таймер.
+class _VideoCallHeader extends ConsumerWidget {
+  const _VideoCallHeader({required this.snapshot});
+
+  final CallSnapshot snapshot;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final startedAt = snapshot.connectedAt;
+    final Widget status;
+    if (snapshot.state == CallState.connected) {
+      status = startedAt == null
+          ? const _CallStatusText('соединение…')
+          : CallTimerText(startedAt: startedAt);
+    } else {
+      status = const _CallStatusText('вызов…');
+    }
+    return Column(
+      key: const Key('call-video-header'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          snapshot.state == CallState.calling
+              ? 'Исходящий видеозвонок'
+              : 'Видеозвонок',
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 13, color: Colors.white70),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _peerDisplayName(ref, snapshot.peerId),
+          textAlign: TextAlign.center,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w600,
+            color: Colors.white,
+            shadows: [Shadow(blurRadius: 4, color: Colors.black54)],
+          ),
+        ),
+        const SizedBox(height: 4),
+        status,
+      ],
+    );
+  }
+}
+
+/// Заглушка вместо удалённого видео: аватар и имя, пока трек не пришёл.
+class _RemoteVideoPlaceholder extends ConsumerWidget {
+  const _RemoteVideoPlaceholder({required this.snapshot});
+
+  final CallSnapshot snapshot;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final id = snapshot.peerId ?? '';
+    return Center(
+      key: const Key('call-remote-placeholder'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (id.isNotEmpty)
+              UserAvatar(clientId: id, radius: 56)
+            else
+              const Icon(Icons.person, size: 112, color: Colors.white38),
+            const SizedBox(height: 16),
+            Text(
+              _peerDisplayName(ref, snapshot.peerId),
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Плавающее окно своего видео: перетаскивается, при отпускании прилипает
+/// к ближайшему углу и не выходит за пределы экрана.
+class _LocalVideoPip extends StatefulWidget {
+  const _LocalVideoPip({
+    super.key,
+    required this.renderer,
+    required this.mirror,
+  });
+
+  final webrtc.RTCVideoRenderer renderer;
+
+  /// Зеркалить превью (фронтальная камера — как в зеркале).
+  final bool mirror;
+
+  @override
+  State<_LocalVideoPip> createState() => _LocalVideoPipState();
+}
+
+class _LocalVideoPipState extends State<_LocalVideoPip> {
+  /// Угол прилипания: 0 — левый верх, 1 — правый верх, 2 — левый низ,
+  /// 3 — правый низ. По умолчанию — правый верх (подальше от кнопок).
+  int _corner = _pipTopRight;
+
+  /// Смещение окна при перетаскивании; null — окно стоит в своём углу.
+  Offset? _drag;
+
+  /// Отступ окна от краёв безопасной зоны.
+  static const double _margin = 12;
+
+  @override
+  Widget build(BuildContext context) {
+    // `AnimatedPositioned` требует прямого родителя-Stack, поэтому окно живёт
+    // в собственном Stack, растянутом на весь экран (`Positioned.fill`).
+    return Positioned.fill(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = math.min(100.0, constraints.maxWidth * 0.32);
+          final height = width * 1.5;
+          final maxLeft = math.max(
+            _margin,
+            constraints.maxWidth - width - _margin,
+          );
+          final maxTop = math.max(
+            _margin,
+            constraints.maxHeight - height - _margin,
+          );
+          Offset cornerOffset(int corner) => Offset(
+            corner.isOdd ? maxLeft : _margin,
+            corner >= 2 ? maxTop : _margin,
+          );
+          final pos = _drag ?? cornerOffset(_corner);
+          return Stack(
+            children: [
+              AnimatedPositioned(
+                key: const Key('call-local-video-pip'),
+                // При перетаскивании — без анимации, при прилипании — плавно.
+                duration: _drag == null
+                    ? const Duration(milliseconds: 180)
+                    : Duration.zero,
+                curve: Curves.easeOut,
+                left: pos.dx.clamp(_margin, maxLeft),
+                top: pos.dy.clamp(_margin, maxTop),
+                width: width,
+                height: height,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onPanStart: (_) =>
+                      setState(() => _drag ??= cornerOffset(_corner)),
+                  onPanUpdate: (details) => setState(() {
+                    final cur = _drag ?? cornerOffset(_corner);
+                    _drag = Offset(
+                      (cur.dx + details.delta.dx).clamp(_margin, maxLeft),
+                      (cur.dy + details.delta.dy).clamp(_margin, maxTop),
+                    );
+                  }),
+                  onPanEnd: (_) => setState(() {
+                    final cur = _drag ?? cornerOffset(_corner);
+                    _corner = _nearestCorner(cur, maxLeft, maxTop);
+                    _drag = null;
+                  }),
+                  child: Material(
+                    color: Colors.black,
+                    elevation: 6,
+                    shadowColor: Colors.black54,
+                    borderRadius: BorderRadius.circular(12),
+                    clipBehavior: Clip.antiAlias,
+                    child: webrtc.RTCVideoView(
+                      widget.renderer,
+                      key: const Key('call-local-video-view'),
+                      objectFit: webrtc
+                          .RTCVideoViewObjectFit
+                          .RTCVideoViewObjectFitCover,
+                      mirror: widget.mirror,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// Ближайший угол для текущей позиции окна.
+  int _nearestCorner(Offset pos, double maxLeft, double maxTop) {
+    final right = pos.dx > (maxLeft + _margin) / 2;
+    final bottom = pos.dy > (maxTop + _margin) / 2;
+    return (right ? _pipTopRight : _pipTopLeft) + (bottom ? 2 : 0);
   }
 }
 

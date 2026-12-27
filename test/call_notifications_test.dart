@@ -72,6 +72,27 @@ void main() {
       expect(plugin.shows.single.body, 'Неизвестный звонит');
     });
 
+    test('showCall(video: true): заголовок «Входящий видеозвонок»', () async {
+      useLinux();
+      SystemNotifications.init(onTap: (_) {});
+      await settle();
+
+      await SystemNotifications.showCall(
+        callId: 'c-3',
+        peerName: 'Алиса',
+        video: true,
+      );
+
+      final call = plugin.shows.single;
+      expect(call.title, 'Входящий видеозвонок');
+      expect(call.body, 'Алиса звонит');
+      expect(call.payload, 'call:c-3');
+      // Кнопки и важность те же, что у аудиозвонка (docs/video/06).
+      final linux = call.details!.linux!;
+      expect(linux.urgency, LinuxNotificationUrgency.critical);
+      expect(linux.actions.map((a) => a.key), ['accept', 'reject']);
+    });
+
     test(
       'повторный showCall того же звонка — тот же id (без дублей)',
       () async {
@@ -189,8 +210,28 @@ void main() {
       final args = Map<String, dynamic>.from(call.arguments as Map);
       expect(args['callId'], 'c-1');
       expect(args['peerName'], 'Алиса');
+      expect(args['video'], isFalse);
       expect(args.containsKey('avatarPath'), isFalse);
     });
+
+    test(
+      'showCall(video: true) передаёт video: true в нативный канал',
+      () async {
+        useAndroid();
+        mockChannel();
+        SystemNotifications.init(onTap: (_) {});
+
+        await SystemNotifications.showCall(
+          callId: 'c-2',
+          peerName: 'Алиса',
+          video: true,
+        );
+
+        final call = calls.firstWhere((c) => c.method == 'showCall');
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        expect(args['video'], isTrue);
+      },
+    );
 
     test('cancelCall передаёт callId в нативный канал', () async {
       useAndroid();
