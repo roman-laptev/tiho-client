@@ -12,6 +12,7 @@ import '../services/server_config.dart';
 import '../services/system_notifications.dart';
 import 'auth_provider.dart';
 import 'data_providers.dart';
+import 'last_call_provider.dart';
 import 'notifications_provider.dart';
 import 'presence_provider.dart';
 import 'profiles_provider.dart';
@@ -324,8 +325,16 @@ class CallNotifier extends Notifier<CallSnapshot> {
   webrtc.RTCVideoRenderer? get remoteRenderer => _service?.remoteRenderer;
 
   /// Начать исходящий звонок [peerId] (1:1): [video] — видеозвонок.
-  Future<void> startCall(String peerId, {bool video = false}) =>
-      _svc.startCall(peerId, video: video);
+  Future<void> startCall(String peerId, {bool video = false}) {
+    // Запоминаем тип звонка: его подставит быстрая кнопка в шапке чата
+    // (глобально на устройстве, см. lastCallKindProvider).
+    unawaited(
+      ref
+          .read(lastCallKindProvider.notifier)
+          .set(video ? CallKind.video : CallKind.audio),
+    );
+    return _svc.startCall(peerId, video: video);
+  }
 
   /// Принять входящий звонок (кнопка «Принять»). Рингтон глохнет сразу:
   /// состояние ещё `ringing`, пока не поднято соединение (`connected`).

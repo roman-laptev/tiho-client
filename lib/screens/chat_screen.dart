@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:drift/drift.dart' show Value;
 import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
@@ -22,7 +21,6 @@ import 'package:uuid/uuid.dart';
 import '../data/avatar_versions.dart';
 import '../data/database.dart';
 import '../providers/auth_provider.dart';
-import '../providers/call_provider.dart';
 import '../providers/data_providers.dart';
 import '../providers/server_config_provider.dart';
 import '../providers/link_preview_provider.dart';
@@ -46,10 +44,9 @@ import '../services/open_external.dart';
 import '../services/smiley_map.dart';
 import '../services/video_thumb.dart';
 import '../widgets/avatar_cropper.dart';
-import '../widgets/avatar_metrics.dart';
+import '../widgets/chat_app_bar.dart';
 import '../widgets/group_avatar.dart';
 import '../widgets/link_preview_card.dart';
-import '../widgets/typing_text.dart';
 import '../widgets/user_avatar.dart';
 import 'chat_list_screen.dart'
     show chatsProvider, groupNameOf, isGroupChat, chatTitleOf;
@@ -1690,155 +1687,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     // нижний отступ, чтобы последнее сообщение оставалось над панелью.
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncComposerHeight());
 
-    // Аватарка в шапке — чуть больше текстовой ячейки «имя 24 + статус 14»
-    // (как в Телеграме): 1.2 от высоты ячейки. Под неё поднимаем и шапку,
-    // иначе при крупном шрифте аватарка упирается в края AppBar.
-    final headerAvatar = avatarDiameterFor(context, const [24, 14]) * 1.2;
-    final appBarHeight = math.max(56.0, headerAvatar + 12);
+    // Высота шапки — под аватарку в шапке (см. chat_app_bar.dart): иначе при
+    // крупном шрифте аватарка упирается в края AppBar.
+    final appBarHeight = chatAppBarHeight(context);
 
     return Scaffold(
       backgroundColor: isDark ? _darkBg : null,
-      appBar: AppBar(
-        backgroundColor: isDark ? _darkBg : null,
+      appBar: ChatAppBar(
+        chatId: widget.chatId,
+        title: title,
+        isGroup: isGroup,
+        opponentId: opponentId,
+        online: online,
+        lastSeen: lastSeen,
+        typingText: typingText,
+        groupSubtitle: groupSubtitle,
+        groupOnline: groupOnline,
         toolbarHeight: appBarHeight,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Аватарка собеседника в шапке чата; у группы — аватарка группы
-            // (тап по ней меняет аватарку, как в профиле).
-            if (opponentId != null) ...[
-              UserAvatar(clientId: opponentId, radius: headerAvatar / 2),
-              const SizedBox(width: 8),
-            ] else if (isGroup) ...[
-              GestureDetector(
-                onTap: _uploading ? null : _pickAndUploadGroupAvatar,
-                child: GroupAvatar(
-                  chatId: widget.chatId,
-                  radius: headerAvatar / 2,
-                ),
-              ),
-              const SizedBox(width: 8),
-            ],
-            // Имя (жирным) и под ним статус: «в сети» / «был(а) X назад».
-            // Длинное имя обрезаем: справа в шапке ещё кнопка «Очистить чат»,
-            // она должна оставаться видимой при любой длине имени.
-            Flexible(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  if (opponentId != null)
-                    // Пока собеседник печатает — статус уступаем индикатору
-                    // с анимированным троеточием («печатает.» → «печатает»).
-                    typingText.isNotEmpty
-                        ? TypingText(
-                            text: typingText,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              color: Colors.green,
-                            ),
-                          )
-                        : Text(
-                            presenceStatusText(
-                              online: online,
-                              lastSeen: lastSeen,
-                            ),
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: online
-                                  ? Colors.green
-                                  : (isDark ? _darkPreview : Colors.black54),
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          )
-                  else if (typingText.isNotEmpty || groupSubtitle != null)
-                    // Группа: число участников; зелёным, если кто-то онлайн.
-                    // Тап открывает список участников с их статусом.
-                    // Пока печатают — подпись про набор не кликабельна.
-                    GestureDetector(
-                      onTap: typingText.isEmpty
-                          ? () => _showMembersSheet(members)
-                          : null,
-                      child: typingText.isNotEmpty
-                          ? TypingText(
-                              text: typingText,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                color: Colors.green,
-                              ),
-                            )
-                          : Text(
-                              groupSubtitle ?? '',
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: groupOnline
-                                    ? Colors.green
-                                    : (isDark ? _darkPreview : Colors.black54),
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          // Телефон — голосовой звонок 1:1 (WebRTC, docs/calls/06).
-          // Пока звонок уже идёт — кнопка неактивна (второй звонок не нужен).
-          if (opponentId != null)
-            IconButton(
-              icon: const Icon(Icons.call),
-              tooltip: 'Позвонить',
-              onPressed: ref.watch(callProvider).isActive
-                  ? null
-                  : () => ref
-                        .read(callProvider.notifier)
-                        .startCall(opponentId, video: false),
-            ),
-          // Видеокамера — видеозвонок 1:1 (docs/video/06, Модуль 4).
-          if (opponentId != null)
-            IconButton(
-              icon: const Icon(Icons.videocam),
-              tooltip: 'Видеозвонок',
-              onPressed: ref.watch(callProvider).isActive
-                  ? null
-                  : () => ref
-                        .read(callProvider.notifier)
-                        .startCall(opponentId, video: true),
-            ),
-          // Щит — отпечаток ключа собеседника (E2E, TOFU). Только для 1:1.
-          if (opponentId != null)
-            IconButton(
-              icon: const Icon(Icons.verified_user_outlined),
-              tooltip: 'Безопасность',
-              onPressed: () => _showSecuritySheet(opponentId),
-            ),
-          // Карандаш — редактирование группы (название и аватарка),
-          // левее «урны» (очистка локальной истории).
-          if (isGroup)
-            IconButton(
-              icon: const Icon(Icons.edit),
-              tooltip: 'Редактировать группу',
-              onPressed: () => _showGroupEditSheet(title),
-            ),
-          IconButton(
-            icon: const Icon(Icons.delete_outline),
-            tooltip: 'Очистить чат',
-            onPressed: () => _confirmClear(context),
-          ),
-        ],
+        onMembersTap: () => _showMembersSheet(members),
+        onGroupAvatarTap: _uploading ? null : _pickAndUploadGroupAvatar,
+        onGroupEdit: () => _showGroupEditSheet(title),
+        onClearChat: () => _confirmClear(context),
+        onSecurity: opponentId == null
+            ? null
+            : () => _showSecuritySheet(opponentId),
       ),
       body: Column(
         children: [
