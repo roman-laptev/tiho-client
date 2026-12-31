@@ -13,7 +13,7 @@ import 'package:messenger_client/widgets/chats_app_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Версия клиента, которую отдаёт подменённый `appVersionProvider`.
-const _version = 'ver. 1.5.0 (8) release';
+const _version = 'ver. 1.5.1 (9) release';
 
 /// Фейковый auth: помнит подтверждённые выходы (без сети и хранилища).
 class _FakeAuth extends AuthNotifier {
