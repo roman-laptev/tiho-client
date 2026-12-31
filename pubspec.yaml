@@ -70,6 +70,11 @@ dependencies:
   # звук играет нативный MediaPlayer/RingtoneManager через канал `tiho/call`
   # (TihoCallSounds.kt) — аудиофокус WebRTC он не трогает.
   audioplayers: ^6.8.1
+  # Удержание экрана включённым во время видеозвонка (`WakelockPlus.enable`):
+  # Android — FLAG_KEEP_SCREEN_ON, Linux — org.freedesktop.portal.Inhibit
+  # (D-Bus/xdg-desktop-portal). Для аудиозвонков не используется — экран
+  # гаснет по системному таймауту как обычно.
+  wakelock_plus: ^1.5.2
 
 # SQLCipher вместо обычного SQLite: package:sqlite3 скачивает готовый
 # бинарник с шифрованием (см. doc/hook.md в пакете sqlite3).

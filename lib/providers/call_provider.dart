@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/call_service.dart';
 import '../services/call_sounds.dart';
+import '../services/call_wake_lock.dart';
 import '../services/server_config.dart';
 import '../services/system_notifications.dart';
 import 'auth_provider.dart';
@@ -81,6 +82,12 @@ final callSoundPlayerProvider = Provider<CallSoundPlayer>(
   (ref) => PlatformCallSoundPlayer(),
 );
 
+/// Удержание экрана включённым во время видеозвонка (`wakelock_plus`).
+/// В тестах подменяется фейком.
+final callWakeLockProvider = Provider<CallWakeLock>(
+  (ref) => PlatformCallWakeLock(),
+);
+
 /// Звонки 1-на-1: связывает [CallService] с WebSocket (PROTOCOL.md §4.13).
 ///
 /// Состояние для UI — [CallSnapshot] (`ref.watch(callProvider)`). Входящие
@@ -101,6 +108,13 @@ class CallNotifier extends Notifier<CallSnapshot> {
   /// Android: держим ли сейчас датчик приближения (экран гаснет у уха) —
   /// дедупликация вызовов канала `tiho/call`.
   bool _proximityLock = false;
+
+  /// Держим ли сейчас экран включённым (видеозвонок) — дедупликация вызовов
+  /// [CallWakeLock].
+  bool _wakeLockActive = false;
+
+  /// Удержание экрана (создаётся лениво: без видеозвонка не нужен).
+  CallWakeLock? _wakeLock;
 
   @override
   CallSnapshot build() {
@@ -130,6 +144,9 @@ class CallNotifier extends Notifier<CallSnapshot> {
       // успел прийти).
       _proximityLock = false;
       unawaited(SystemNotifications.disableProximityLock());
+      // Экран больше не удерживаем (снимок `ended` мог не успеть прийти).
+      _wakeLockActive = false;
+      unawaited(_wakeLock?.disable());
       final player = _soundPlayer;
       _soundPlayer = null;
       _sound = null;
@@ -170,6 +187,8 @@ class CallNotifier extends Notifier<CallSnapshot> {
     // Датчик приближения: экран гаснет у уха, пока идёт разговор с телефона
     // (не на громкой связи и не в видеозвонке — инвариант 6).
     _syncProximityLock(snap);
+    // Видеозвонок: экран не должен гаснуть по системному таймауту.
+    _syncWakeLock(snap);
     if (snap.state == CallState.ringing && snap.incoming) {
       // Уведомление — только когда приложение не на переднем плане
       // (в приложении экран звонка и так виден поверх всех экранов).
@@ -255,6 +274,29 @@ class CallNotifier extends Notifier<CallSnapshot> {
       unawaited(SystemNotifications.enableProximityLock());
     } else {
       unawaited(SystemNotifications.disableProximityLock());
+    }
+  }
+
+  /// Удержание экрана включённым: только для видеозвонка и только пока идёт
+  /// набор (`calling`) или разговор (`connected`). Аудиозвонок экран не
+  /// удерживает — гаснет по системному таймауту как обычно. Выключенная
+  /// камера ([CallSnapshot.videoEnabled] = false) тип звонка не меняет:
+  /// пользователь может смотреть на видео собеседника, поэтому удержание
+  /// остаётся. Во входящем (`ringing`) не берём — как и датчик приближения:
+  /// экран должен оставаться активным для «Принять»/«Отклонить». Повторные
+  /// снимки (смена muted/динамика) удержание не дёргают.
+  void _syncWakeLock(CallSnapshot snap) {
+    final active =
+        snap.state == CallState.calling || snap.state == CallState.connected;
+    final want = active && snap.videoCall;
+    if (want == _wakeLockActive) return;
+    _wakeLockActive = want;
+    final CallWakeLock lock = _wakeLock ?? ref.read(callWakeLockProvider);
+    _wakeLock = lock;
+    if (want) {
+      unawaited(lock.enable());
+    } else {
+      unawaited(lock.disable());
     }
   }
 
