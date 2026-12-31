@@ -1,15 +1,16 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:image/image.dart' as img;
+
+import '../services/avatar_service.dart';
 
 /// Свой кроп-виджет для аватарки (без image_cropper — работает на всех
 /// платформах, включая Linux).
 ///
 /// Показывает картинку с квадратной рамкой по центру; пользователь двигает
 /// и масштабирует картинку. По «Готово» возвращает байты квадратного JPEG
-/// 512×512 (через `Navigator.pop`).
+/// [kAvatarSize]×[kAvatarSize] (через `Navigator.pop`).
 class AvatarCropper extends StatefulWidget {
   const AvatarCropper({super.key, required this.file});
 
@@ -96,11 +97,12 @@ class _AvatarCropperState extends State<AvatarCropper> {
     final cropped = img.copyCrop(d, x: x, y: y, width: side, height: side);
     final resized = img.copyResize(
       cropped,
-      width: 512,
-      height: 512,
+      width: kAvatarSize,
+      height: kAvatarSize,
       interpolation: img.Interpolation.average,
     );
-    final jpeg = Uint8List.fromList(img.encodeJpg(resized, quality: 85));
+    // Качество подбирается под лимит сервера (см. AvatarService.encodeAvatarJpeg).
+    final jpeg = AvatarService.encodeAvatarJpeg(resized);
     if (!mounted) return;
     Navigator.pop(context, jpeg);
   }

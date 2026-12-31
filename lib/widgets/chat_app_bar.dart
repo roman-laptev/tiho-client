@@ -67,7 +67,7 @@ class ChatAppBar extends ConsumerWidget implements PreferredSizeWidget {
     required this.onMembersTap,
     required this.onGroupEdit,
     required this.onClearChat,
-    this.onGroupAvatarTap,
+    this.onHeaderAvatarTap,
     this.onSecurity,
   });
 
@@ -97,7 +97,8 @@ class ChatAppBar extends ConsumerWidget implements PreferredSizeWidget {
   /// Высота панели (см. [chatAppBarHeight]).
   final double toolbarHeight;
 
-  /// Тап по подписи группы — список участников.
+  /// Тап по подписи группы («N участников» или «печатает…») — список
+  /// участников.
   final VoidCallback onMembersTap;
 
   /// Пункт меню «Редактировать группу» (название и аватарка).
@@ -106,8 +107,10 @@ class ChatAppBar extends ConsumerWidget implements PreferredSizeWidget {
   /// Пункт меню «Очистка чата» (подтверждение — на стороне экрана).
   final VoidCallback onClearChat;
 
-  /// Тап по аватарке группы (смена аватарки); null — пока недоступно.
-  final VoidCallback? onGroupAvatarTap;
+  /// Тап по аватарке в шапке (собеседника 1:1 или группы) — открыть её на
+  /// полный экран; null — аватарки нет (тап ничего не делает). Смена аватарки
+  /// группы осталась в меню «Редактировать группу».
+  final VoidCallback? onHeaderAvatarTap;
 
   /// Пункт меню «Безопасность» (отпечаток ключа собеседника, TOFU);
   /// null — не показываем.
@@ -139,18 +142,22 @@ class ChatAppBar extends ConsumerWidget implements PreferredSizeWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Аватарка собеседника в шапке чата; у группы — аватарка группы
-            // (тап по ней меняет аватарку, как в профиле).
+            // Аватарка в шапке чата: у 1:1 — собеседника, у группы — группы.
+            // Тап открывает её на полный экран (смена аватарки группы — в
+            // меню «Редактировать группу»).
             if (opponentId != null)
-              UserAvatar(
+              GestureDetector(
                 key: const Key('chat-header-avatar'),
-                clientId: opponentId!,
-                radius: headerAvatar / 2,
+                onTap: onHeaderAvatarTap,
+                child: UserAvatar(
+                  clientId: opponentId!,
+                  radius: headerAvatar / 2,
+                ),
               )
             else if (isGroup)
               GestureDetector(
                 key: const Key('chat-header-avatar'),
-                onTap: onGroupAvatarTap,
+                onTap: onHeaderAvatarTap,
                 child: GroupAvatar(chatId: chatId, radius: headerAvatar / 2),
               ),
             const SizedBox(width: _avatarGap),
@@ -225,10 +232,11 @@ class ChatAppBar extends ConsumerWidget implements PreferredSizeWidget {
   }
 
   /// Статус группы: «печатает…» или «N участников». Тап открывает список
-  /// участников; пока печатают — подпись не кликабельна.
+  /// участников в обоих случаях: индикатор набора показывается вместо числа
+  /// участников, и тап по нему тоже должен открывать список.
   Widget _groupStatus(bool isDark) {
     return GestureDetector(
-      onTap: typingText.isEmpty ? onMembersTap : null,
+      onTap: onMembersTap,
       child: typingText.isNotEmpty
           ? TypingText(
               text: typingText,

@@ -5,6 +5,7 @@ import 'package:messenger_client/providers/call_provider.dart';
 import 'package:messenger_client/providers/last_call_provider.dart';
 import 'package:messenger_client/services/call_service.dart';
 import 'package:messenger_client/widgets/chat_app_bar.dart';
+import 'package:messenger_client/widgets/typing_text.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Тесты шапки чата: быстрая кнопка звонка (последний тип звонка), меню
@@ -54,6 +55,7 @@ Future<_HeaderLog> _pumpHeader(
   String? opponentId = 'bob',
   bool isGroup = false,
   double width = 360,
+  String typingText = '',
 }) async {
   tester.view.physicalSize = Size(width, 720);
   tester.view.devicePixelRatio = 1.0;
@@ -68,14 +70,14 @@ Future<_HeaderLog> _pumpHeader(
     opponentId: opponentId,
     online: true,
     lastSeen: 0,
-    typingText: '',
+    typingText: typingText,
     groupSubtitle: isGroup ? '3 участника' : null,
     groupOnline: false,
     toolbarHeight: 56,
     onMembersTap: () => log.events.add('members'),
     onGroupEdit: () => log.events.add('edit'),
     onClearChat: () => log.events.add('clear'),
-    onGroupAvatarTap: isGroup ? () => log.events.add('avatar') : null,
+    onHeaderAvatarTap: () => log.events.add('avatar'),
     onSecurity: opponentId == null ? null : () => log.events.add('security'),
   );
 
@@ -102,7 +104,14 @@ Future<_HeaderLog> _pumpHeader(
     ),
   );
   await tester.tap(find.text('open'));
-  await tester.pumpAndSettle();
+  if (typingText.isEmpty) {
+    await tester.pumpAndSettle();
+  } else {
+    // Индикатор набора анимируется по кругу (Timer.periodic) — pumpAndSettle
+    // не дождётся «тишины»; продвигаем время вручную на длительность перехода.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  }
   return log;
 }
 
@@ -269,6 +278,56 @@ void main() {
       await tester.tap(find.text('Редактировать группу'));
       await tester.pumpAndSettle();
       expect(log.events, ['edit']);
+    });
+
+    testWidgets('тап по аватарке группы — просмотр (не смена аватарки)', (
+      tester,
+    ) async {
+      final log = await _pumpHeader(
+        tester,
+        title: 'Команда',
+        opponentId: null,
+        isGroup: true,
+      );
+
+      await tester.tap(find.byKey(const Key('chat-header-avatar')));
+      await tester.pumpAndSettle();
+      // Колбэк просмотра; смена аватарки группы осталась в меню.
+      expect(log.events, ['avatar']);
+    });
+
+    testWidgets('тап по «N участников» открывает список участников', (
+      tester,
+    ) async {
+      final log = await _pumpHeader(
+        tester,
+        title: 'Команда',
+        opponentId: null,
+        isGroup: true,
+      );
+
+      await tester.tap(find.text('3 участника'));
+      await tester.pumpAndSettle();
+      expect(log.events, ['members']);
+    });
+
+    testWidgets('пока печатают — тап по «печатает…» тоже открывает список '
+        'участников', (tester) async {
+      final log = await _pumpHeader(
+        tester,
+        title: 'Команда',
+        opponentId: null,
+        isGroup: true,
+        // Индикатор набора показывается вместо числа участников.
+        typingText: 'Боб печатает…',
+      );
+
+      expect(find.text('3 участника'), findsNothing);
+      expect(find.byType(TypingText), findsOneWidget);
+
+      await tester.tap(find.byType(TypingText));
+      await tester.pump();
+      expect(log.events, ['members']);
     });
   });
 

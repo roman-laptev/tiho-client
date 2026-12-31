@@ -11,8 +11,16 @@ const String _kHttpBase = String.fromEnvironment(
   defaultValue: 'http://127.0.0.1:8080',
 );
 
-/// Размер аватарки на клиенте (квадрат 512×512, как согласовано).
-const int kAvatarSize = 512;
+/// Размер аватарки на клиенте (квадрат 1024×1024).
+///
+/// 512×512 хватало для UI (шапка/лента), но не для полноэкранного показа:
+/// на телефоне 1080 px ширины это апскейл ×2, на десктопе — до ×3.75.
+const int kAvatarSize = 1024;
+
+/// Лимит размера файла аватарки на сервере (`media.MaxAvatarBytes`, 512 КБ).
+/// Клиент подстраховывается: если JPEG больше — пережимает качество ниже,
+/// чтобы не получить 413.
+const int kAvatarMaxBytes = 512 * 1024;
 
 /// Сервис аватарок: сжатие, загрузка на сервер и кэш на диске.
 ///
@@ -52,12 +60,12 @@ class AvatarService {
     return await file.exists() ? file.path : null;
   }
 
-  /// Сжать картинку до квадрата 512×512 JPEG.
+  /// Сжать картинку до квадрата [kAvatarSize]×[kAvatarSize] JPEG.
   /// Возвращает байты JPEG или null при ошибке декодирования.
   static Uint8List? compressToJpeg(Uint8List bytes) {
     final decoded = img.decodeImage(bytes);
     if (decoded == null) return null;
-    // Кроп по центру до квадрата, затем ресайз до 512×512.
+    // Кроп по центру до квадрата, затем ресайз до kAvatarSize.
     final side = decoded.width < decoded.height
         ? decoded.width
         : decoded.height;
@@ -70,7 +78,42 @@ class AvatarService {
       height: kAvatarSize,
       interpolation: img.Interpolation.average,
     );
-    return img.encodeJpg(resized, quality: 85);
+    return encodeAvatarJpeg(resized);
+  }
+
+  /// Кодирует квадратную картинку в JPEG, подбирая качество/размер так, чтобы
+  /// результат уложился в лимит сервера [kAvatarMaxBytes] (иначе сервер вернёт
+  /// 413).
+  ///
+  /// Сначала полный размер [kAvatarSize] с q85; если не влезло — ниже
+  /// качество (q80, q75), затем меньше сторона (768, 640, 512). Типичное фото
+  /// останавливается на первом шаге, а очень шумный кадр не ломает загрузку.
+  /// Последний вариант отдаём как есть (вызывающий покажет ошибку загрузки,
+  /// но пустоту не отдаём).
+  static Uint8List encodeAvatarJpeg(img.Image square) {
+    const steps = <({int side, int quality})>[
+      (side: kAvatarSize, quality: 85),
+      (side: kAvatarSize, quality: 80),
+      (side: kAvatarSize, quality: 75),
+      (side: 768, quality: 80),
+      (side: 768, quality: 75),
+      (side: 640, quality: 75),
+      (side: 512, quality: 75),
+    ];
+    var out = Uint8List(0);
+    for (final step in steps) {
+      final image = square.width == step.side
+          ? square
+          : img.copyResize(
+              square,
+              width: step.side,
+              height: step.side,
+              interpolation: img.Interpolation.average,
+            );
+      out = Uint8List.fromList(img.encodeJpg(image, quality: step.quality));
+      if (out.length <= kAvatarMaxBytes) return out;
+    }
+    return out;
   }
 
   /// Загрузить аватарку на сервер (`PUT /avatar`).

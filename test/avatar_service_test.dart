@@ -1,6 +1,9 @@
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:messenger_client/services/avatar_service.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -146,4 +149,56 @@ void main() {
       expect(await svc.download(v), f.path);
     });
   });
+
+  group('compressToJpeg', () {
+    test('неквадратная картинка → квадрат kAvatarSize×kAvatarSize', () {
+      // Аватарка нужна крупной (1024) для полноэкранного показа.
+      final src = img.Image(width: 800, height: 400);
+      final out = AvatarService.compressToJpeg(img.encodeJpg(src, quality: 80));
+
+      expect(out, isNotNull);
+      final decoded = img.decodeImage(out!)!;
+      expect(decoded.width, kAvatarSize);
+      expect(decoded.height, kAvatarSize);
+      expect(kAvatarSize, 1024);
+      expect(out.length, lessThanOrEqualTo(kAvatarMaxBytes));
+    });
+
+    test('шумный кадр 1024² укладывается в лимит сервера', () {
+      // Худший случай для JPEG (случайный шум): q85 не влезает в 512 КБ,
+      // поэтому кодировщик снижает качество/сторону, но лимит соблюдает.
+      final noisy = _noiseImage(kAvatarSize);
+      final out = AvatarService.encodeAvatarJpeg(noisy);
+
+      expect(out.length, lessThanOrEqualTo(kAvatarMaxBytes));
+      final decoded = img.decodeImage(out)!;
+      // Квадрат сохранён на любом шаге подбора.
+      expect(decoded.width, decoded.height);
+    });
+
+    test('битые байты → null (не падаем)', () {
+      expect(
+        AvatarService.compressToJpeg(Uint8List.fromList(const [1, 2, 3])),
+        isNull,
+      );
+    });
+  });
+}
+
+/// Квадратная картинка из случайного шума — «худший случай» сжатия JPEG.
+img.Image _noiseImage(int side) {
+  final rnd = math.Random(42);
+  final image = img.Image(width: side, height: side);
+  for (var y = 0; y < side; y++) {
+    for (var x = 0; x < side; x++) {
+      image.setPixelRgb(
+        x,
+        y,
+        rnd.nextInt(256),
+        rnd.nextInt(256),
+        rnd.nextInt(256),
+      );
+    }
+  }
+  return image;
 }

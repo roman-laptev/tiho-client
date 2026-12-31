@@ -47,7 +47,9 @@ import '../widgets/avatar_cropper.dart';
 import '../widgets/chat_app_bar.dart';
 import '../widgets/group_avatar.dart';
 import '../widgets/link_preview_card.dart';
+import '../widgets/message_avatar.dart';
 import '../widgets/user_avatar.dart';
+import 'avatar_full_screen.dart';
 import 'chat_list_screen.dart'
     show chatsProvider, groupNameOf, isGroupChat, chatTitleOf;
 import 'image_full_screen.dart';
@@ -1693,6 +1695,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     // крупном шрифте аватарка упирается в края AppBar.
     final appBarHeight = chatAppBarHeight(context);
 
+    // Диаметр аватарки отправителя в ленте группы — как у аватарки в шапке
+    // чата (та же метрика и тот же масштаб шрифта из Настроек).
+    final feedAvatar = chatHeaderAvatarDiameter(context);
+
     return Scaffold(
       backgroundColor: isDark ? _darkBg : null,
       appBar: ChatAppBar(
@@ -1707,7 +1713,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
         groupOnline: groupOnline,
         toolbarHeight: appBarHeight,
         onMembersTap: () => _showMembersSheet(members),
-        onGroupAvatarTap: _uploading ? null : _pickAndUploadGroupAvatar,
+        // Тап по аватарке в шапке — полный экран (если аватарка есть).
+        onHeaderAvatarTap: isGroup
+            ? (_chatAvatarVersion(chats, widget.chatId).isEmpty
+                  ? null
+                  : () => _openGroupAvatarFullScreen())
+            : (opponentId == null ||
+                      _profileAvatarVersion(profiles, opponentId).isEmpty
+                  ? null
+                  : () => _openUserAvatarFullScreen(opponentId)),
         onGroupEdit: () => _showGroupEditSheet(title),
         onClearChat: () => _confirmClear(context),
         onSecurity: opponentId == null
@@ -1750,6 +1764,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                         final forwarded = _parseForwarded(m);
                         final msgReactions = reactionsBySeq[m.seq] ?? const [];
                         final hasMedia = m.mediaJson != null;
+
+                        // Аватарка отправителя (как в Telegram): только в
+                        // группе, только у чужого сообщения и только у
+                        // последнего в серии одного автора.
+                        final next = i + 1 < list.length ? list[i + 1] : null;
+                        final showAvatar = showSenderAvatarInFeed(
+                          isGroup: isGroup,
+                          isMine: isMine,
+                          from: m.from,
+                          nextFrom: next?.from,
+                        );
+                        // Слот под аватарку (аватарка + зазор) — у всех чужих
+                        // сообщений группы: у сообщений без аватарки он
+                        // остаётся пустым, чтобы пузыри серии стояли на одной
+                        // вертикали, а аватарка «закрывала» серию снизу.
+                        final avatarSlot = isGroup && !isMine
+                            ? feedAvatar + kFeedAvatarGap
+                            : 0.0;
 
                         final content = Column(
                           crossAxisAlignment: isMine
@@ -1836,7 +1868,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                               alignment: isMine
                                   ? Alignment.centerRight
                                   : Alignment.centerLeft,
-                              child: bubble,
+                              child: MessageAvatarRow(
+                                avatar: showAvatar
+                                    ? UserAvatar(
+                                        key: Key('msg-avatar-${m.clientMsgId}'),
+                                        clientId: m.from,
+                                        radius: feedAvatar / 2,
+                                      )
+                                    : null,
+                                // Слот аватарки резервирует сама строка ленты
+                                // (в padding его нет — иначе пузырь с
+                                // аватаркой уехал бы вправо на её ширину).
+                                placeholderWidth: avatarSlot,
+                                // Тап по аватарке — полный экран (если она
+                                // есть; заглушка-буква не кликабельна).
+                                onTap:
+                                    showAvatar &&
+                                        _profileAvatarVersion(
+                                          profiles,
+                                          m.from,
+                                        ).isNotEmpty
+                                    ? () => _openUserAvatarFullScreen(m.from)
+                                    : null,
+                                child: bubble,
+                              ),
                             ),
                           ),
                         );
@@ -2205,7 +2260,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     }
   }
 
-  /// Смена аватарки группы: выбор файла → кроп 512×512 → загрузка
+  /// Открыть аватарку пользователя на полный экран (тап по аватарке в ленте
+  /// группы или в шапке 1:1).
+  void _openUserAvatarFullScreen(String clientId) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AvatarFullScreen(clientId: clientId),
+      ),
+    );
+  }
+
+  /// Открыть аватарку группы на полный экран (тап по аватарке в шапке).
+  void _openGroupAvatarFullScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AvatarFullScreen(chatId: widget.chatId),
+      ),
+    );
+  }
+
+  /// Смена аватарки группы: выбор файла → кроп kAvatarSize×kAvatarSize → загрузка
   /// (`PUT /avatar?chat_id=...`). Локально версия обновится по кадру `group`.
   Future<void> _pickAndUploadGroupAvatar() async {
     if (_uploading) return;
@@ -2227,7 +2301,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     if (picked == null) return;
     if (!mounted) return;
 
-    // 2. Кроп: пользователь двигает/масштабирует, получаем JPEG 512×512.
+    // 2. Кроп: пользователь двигает/масштабирует, получаем JPEG kAvatarSize.
     final cropped = await Navigator.of(context).push<Uint8List>(
       MaterialPageRoute(
         builder: (_) => AvatarCropper(file: File(picked!.path)),
@@ -2722,4 +2796,24 @@ class _RenderBubbleLayout extends RenderBox
   void paint(PaintingContext context, Offset offset) {
     defaultPaint(context, offset);
   }
+}
+
+/// Версия аватарки пользователя для показа ('' — аватарки нет).
+///
+/// Та же логика, что у `UserAvatar` и полноэкранного просмотра: текущая
+/// версия, а если сервер прислал пустую — последняя известная (деградация).
+String _profileAvatarVersion(Map<String, Profile> profiles, String clientId) {
+  final profile = profiles[clientId];
+  if (profile == null) return '';
+  return displayVersion(profile.avatarVersion, profile.lastKnownAvatarVersion);
+}
+
+/// Версия аватарки группы для показа ('' — аватарки нет).
+String _chatAvatarVersion(List<Chat> chats, String chatId) {
+  for (final c in chats) {
+    if (c.chatId == chatId) {
+      return displayVersion(c.avatarVersion, c.lastKnownAvatarVersion);
+    }
+  }
+  return '';
 }
