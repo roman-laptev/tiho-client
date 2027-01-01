@@ -76,13 +76,14 @@ extension PhotoQualityX on PhotoQuality {
   }
 }
 
-/// Выбранный режим сжатия фото. По умолчанию — HD.
+/// Выбранный режим сжатия фото. По умолчанию — SD (самый лёгкий режим:
+/// экономим трафик и место, пока пользователь не выбрал другое).
 class PhotoQualityNotifier extends Notifier<PhotoQuality> {
   @override
   PhotoQuality build() {
     // Асинхронная загрузка из prefs — обновит state после.
     _load();
-    return PhotoQuality.hd;
+    return PhotoQuality.sd;
   }
 
   Future<void> _load() async {
@@ -92,7 +93,7 @@ class PhotoQualityNotifier extends Notifier<PhotoQuality> {
       if (name != null) {
         state = PhotoQuality.values.firstWhere(
           (e) => e.name == name,
-          orElse: () => PhotoQuality.hd,
+          orElse: () => PhotoQuality.sd,
         );
       }
     } catch (_) {}

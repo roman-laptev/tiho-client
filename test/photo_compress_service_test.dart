@@ -347,12 +347,12 @@ void main() {
   });
 
   group('настройки', () {
-    test('по умолчанию HD и удаление EXIF', () async {
+    test('по умолчанию SD и удаление EXIF', () async {
       SharedPreferences.setMockInitialValues({});
       final c = ProviderContainer();
       addTearDown(c.dispose);
 
-      expect(c.read(photoQualityProvider), PhotoQuality.hd);
+      expect(c.read(photoQualityProvider), PhotoQuality.sd);
       expect(c.read(stripExifProvider), isTrue);
     });
 
