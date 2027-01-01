@@ -46,20 +46,6 @@ object TihoProximityLock {
     // Подписка на изменение аудио-устройств вывода (подключение наушников).
     private var deviceCallback: AudioDeviceCallback? = null
 
-    // Маршруты вывода, при которых телефон не у уха: экран не гасим.
-    // Значения — константы AudioDeviceInfo (инлайнятся компилятором, поэтому
-    // безопасны и на API ниже, чем появился тип).
-    private val externalRoutes = setOf(
-        AudioDeviceInfo.TYPE_WIRED_HEADSET,
-        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-        AudioDeviceInfo.TYPE_USB_HEADSET,
-        AudioDeviceInfo.TYPE_HEARING_AID,
-        AudioDeviceInfo.TYPE_BLE_HEADSET,
-        AudioDeviceInfo.TYPE_BLE_SPEAKER,
-    )
-
     // Звонок соединён и не громкая связь: разрешаем датчик приближения.
     // Решение «держать ли wakelock» принимает refresh() — он же проверяет
     // наушники/Bluetooth.
@@ -90,27 +76,22 @@ object TihoProximityLock {
             return
         }
         val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        if (am == null || screenMustStayOn(am)) {
+        if (am == null || screenMustStayOn(app, am)) {
             release()
             return
         }
         acquire(app)
     }
 
-    // Экран должен оставаться включённым: громкая связь или внешний вывод.
-    private fun screenMustStayOn(am: AudioManager): Boolean {
+    // Экран должен оставаться включённым: громкая связь или внешний вывод
+    // (наушники/Bluetooth/USB-гарнитура — телефон не у уха; общая проверка с
+    // дефолтом громкой связи видеозвонка, см. TihoCallAudio.hasExternalRoute).
+    private fun screenMustStayOn(app: Context, am: AudioManager): Boolean {
         // Громкая связь: основную проверку делает Dart (disableProximityLock),
         // здесь — страховка от рассинхрона с AudioSwitchManager.
         @Suppress("DEPRECATION")
         if (am.isSpeakerphoneOn) return true
-        return try {
-            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
-                it.type in externalRoutes
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "audio devices query failed: ${e.javaClass.simpleName}")
-            false
-        }
+        return TihoCallAudio.hasExternalRoute(app)
     }
 
     // Берёт PROXIMITY_SCREEN_OFF_WAKE_LOCK (если ещё не взят).

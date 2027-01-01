@@ -1,5 +1,8 @@
 package com.example.messenger_client
 
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.util.Log
 import com.cloudwebrtc.webrtc.audio.AudioSwitchManager
 
@@ -16,6 +19,39 @@ import com.cloudwebrtc.webrtc.audio.AudioSwitchManager
 // звонок без аудио: без фокуса, со сброшенным режимом и снятым маршрутом.
 object TihoCallAudio {
     private const val TAG = "Tiho"
+
+    // Маршруты вывода «в наушники»: телефон не у уха, и видеозвонок не должен
+    // перебивать их громкой связью. Значения — константы AudioDeviceInfo
+    // (инлайнятся компилятором, поэтому безопасны и на API ниже, чем появился
+    // тип).
+    private val externalRoutes = setOf(
+        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_HEARING_AID,
+        AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_BLE_SPEAKER,
+    )
+
+    // Подключены ли наушники/внешний маршрут вывода (проводные, Bluetooth, USB,
+    // слуховой аппарат, BLE). Нужно для дефолта громкой связи в видеозвонке:
+    // наушники есть — маршрут не перебиваем. Ошибка запроса — false (считаем,
+    // что наушников нет: для видео безопаснее громкая связь).
+    fun hasExternalRoute(context: Context): Boolean {
+        val app = context.applicationContext
+        val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return false
+        return try {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+                it.type in externalRoutes
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "audio devices query failed: ${e.javaClass.simpleName}")
+            false
+        }
+    }
 
     // Переактивирует аудио-менеджер и повторно применяет маршрут вывода:
     // speakerOn=true — динамик; false — Bluetooth/проводные наушники → ухо

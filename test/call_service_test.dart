@@ -275,6 +275,9 @@ _Harness _harness({
   void Function(String line)? onStats,
   bool provideVideoTrack = true,
   bool throwOnVideoStart = false,
+  // Проверка наушников для дефолта громкой связи в видеозвонке; null —
+  // «наушников нет» (безопасный дефолт).
+  Future<bool> Function()? hasHeadset,
 }) {
   final h = _Harness();
   h.service = CallService(
@@ -303,6 +306,7 @@ _Harness _harness({
     videoWatchInterval: videoWatchInterval,
     noVideoFramesTimeout: noVideoFramesTimeout,
     onStats: onStats,
+    hasHeadset: hasHeadset,
   );
   h.service.onChanged = (snap) => h.lastSnapshot = snap;
   addTearDown(h.service.dispose);
@@ -786,6 +790,157 @@ void main() {
 
       expect(h.service.state, CallState.calling);
       expect(h.lastSnapshot?.muted, isTrue);
+    });
+  });
+
+  group('громкая связь по умолчанию в видеозвонке', () {
+    Map<String, dynamic> videoOffer([String callId = 'v-in']) =>
+        <String, dynamic>{
+          'type': 'call_offer',
+          'call_id': callId,
+          'from': 'bob',
+          'sdp': _sdp,
+          'video': true,
+        };
+
+    Map<String, dynamic> answerFrame(String? callId, {bool video = false}) =>
+        <String, dynamic>{
+          'type': 'call_answer',
+          'call_id': callId,
+          'sdp': _sdp,
+          if (video) 'video': true,
+        };
+
+    /// Даёт выполниться `unawaited(...)`-вызовам (дефолт в `connected`).
+    Future<void> settle() async {
+      for (var i = 0; i < 8; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    test(
+      'startCall(video: true) без наушников → громкая связь в calling',
+      () async {
+        final h = _harness();
+        await h.service.startCall('bob', video: true);
+
+        final rtc = h.rtcs.single;
+        expect(h.service.state, CallState.calling);
+        expect(h.lastSnapshot?.speakerOn, isTrue);
+        expect(rtc.lastSpeaker, isTrue);
+        expect(rtc.speakerCalls, 1);
+      },
+    );
+
+    test('видеозвонок: connected не форсит громкую связь повторно', () async {
+      final h = _harness();
+      await h.service.startCall('bob', video: true);
+      await h.service.handleAnswer(answerFrame(h.service.callId, video: true));
+      h.rtcs.single.emitState('connected');
+      await settle();
+
+      expect(h.service.state, CallState.connected);
+      expect(h.lastSnapshot?.speakerOn, isTrue);
+      expect(h.rtcs.single.speakerCalls, 1);
+    });
+
+    test('аудиозвонок: speakerOn остаётся false, RTC не трогаем', () async {
+      final h = _harness();
+      await h.service.startCall('bob');
+      await h.service.handleAnswer(answerFrame(h.service.callId));
+      h.rtcs.single.emitState('connected');
+      await settle();
+
+      expect(h.lastSnapshot?.speakerOn, isFalse);
+      expect(h.rtcs.single.speakerCalls, 0);
+    });
+
+    test('наушники подключены → громкую связь не форсим', () async {
+      final h = _harness(hasHeadset: () async => true);
+      await h.service.startCall('bob', video: true);
+      await h.service.handleAnswer(answerFrame(h.service.callId, video: true));
+      h.rtcs.single.emitState('connected');
+      await settle();
+
+      expect(h.lastSnapshot?.speakerOn, isFalse);
+      expect(h.rtcs.single.speakerCalls, 0);
+    });
+
+    test('ошибка проверки наушников → безопасный дефолт', () async {
+      final h = _harness(
+        hasHeadset: () async => throw StateError('no platform'),
+      );
+      await h.service.startCall('bob', video: true);
+
+      expect(h.lastSnapshot?.speakerOn, isTrue);
+      expect(h.rtcs.single.speakerCalls, 1);
+    });
+
+    test('входящий видеозвонок: ringing и accept не трогают звук, '
+        'connected → громкая связь', () async {
+      final h = _harness();
+      h.service.handleIncomingOffer(videoOffer());
+      expect(h.lastSnapshot?.speakerOn, isFalse);
+
+      await h.service.acceptCall();
+      await settle();
+      // Приём ещё не соединён: громкую связь до `connected` не включаем.
+      expect(h.service.state, CallState.ringing);
+      expect(h.lastSnapshot?.speakerOn, isFalse);
+      expect(h.rtcs.single.speakerCalls, 0);
+
+      h.rtcs.single.emitState('connected');
+      await settle();
+      expect(h.service.state, CallState.connected);
+      expect(h.lastSnapshot?.speakerOn, isTrue);
+      expect(h.rtcs.single.lastSpeaker, isTrue);
+      expect(h.rtcs.single.speakerCalls, 1);
+    });
+
+    test('ручное выключение «Динамика» не перебивается', () async {
+      final h = _harness();
+      await h.service.startCall('bob', video: true);
+      expect(h.lastSnapshot?.speakerOn, isTrue);
+
+      // Пользователь выключил громкую связь вручную.
+      await h.service.setSpeakerphoneOn(false);
+      expect(h.lastSnapshot?.speakerOn, isFalse);
+
+      await h.service.handleAnswer(answerFrame(h.service.callId, video: true));
+      h.rtcs.single.emitState('connected');
+      await settle();
+
+      // Выбор пользователя сохраняется: дефолт повторно не форсится.
+      expect(h.lastSnapshot?.speakerOn, isFalse);
+      expect(h.rtcs.single.lastSpeaker, isFalse);
+      // Авто-включение в calling + ручное выключение — и всё.
+      expect(h.rtcs.single.speakerCalls, 2);
+    });
+
+    test('деградация видео → аудио возвращает speakerOn (наш форс)', () async {
+      final h = _harness();
+      await h.service.startCall('bob', video: true);
+      expect(h.lastSnapshot?.speakerOn, isTrue);
+
+      // Собеседник принял без видео.
+      await h.service.handleAnswer(answerFrame(h.service.callId));
+
+      expect(h.lastSnapshot?.videoCall, isFalse);
+      expect(h.lastSnapshot?.speakerOn, isFalse);
+      expect(h.rtcs.single.lastSpeaker, isFalse);
+      expect(h.rtcs.single.speakerCalls, 2);
+    });
+
+    test('деградация видео → аудио не трогает ручной выбор', () async {
+      final h = _harness();
+      await h.service.startCall('bob', video: true);
+      // Пользователь сам включил громкую связь.
+      await h.service.setSpeakerphoneOn(true);
+
+      await h.service.handleAnswer(answerFrame(h.service.callId));
+
+      expect(h.lastSnapshot?.speakerOn, isTrue);
+      expect(h.rtcs.single.speakerCalls, 2);
     });
   });
 

@@ -578,6 +578,25 @@ class SystemNotifications {
     }
   }
 
+  /// Подключены ли наушники/внешний маршрут вывода (Android): проводные,
+  /// Bluetooth (SCO/A2DP), USB-гарнитура, слуховой аппарат, BLE — см.
+  /// `TihoCallAudio.kt` (`getDevices(GET_DEVICES_OUTPUTS)`).
+  ///
+  /// Нужно для дефолта громкой связи в видеозвонке: наушники есть — маршрут не
+  /// перебиваем. На других платформах, а также при ошибке канала — `false`
+  /// («наушников нет»: на Linux разговорного динамика нет, а для видео громкая
+  /// связь — безопасный дефолт).
+  static Future<bool> hasExternalAudioRoute() async {
+    if (!isAndroid) return false;
+    try {
+      return await _callChannel.invokeMethod<bool>('hasExternalAudioRoute') ??
+          false;
+    } catch (e) {
+      debugPrint('SystemNotifications hasExternalAudioRoute error: $e');
+      return false;
+    }
+  }
+
   /// Запрашивает разрешения звонка на Android: `RECORD_AUDIO` (обязательное —
   /// без него нет микрофона) и `BLUETOOTH_CONNECT` на Android 12+ (нужно для
   /// маршрутизации на Bluetooth-гарнитуры; отказ звонок не ломает).

@@ -27,6 +27,8 @@ import io.flutter.plugin.common.MethodChannel
 //   AudioSwitchManager.stop() при быстром перезвоне); requestCallPermissions —
 //   RECORD_AUDIO + BLUETOOTH_CONNECT до getUserMedia; startCallSound/
 //   stopCallSound — гудок исходящего и рингтон входящего (TihoCallSounds);
+//   hasExternalAudioRoute — подключены ли наушники/Bluetooth (дефолт громкой
+//   связи видеозвонка, см. TihoCallAudio.hasExternalRoute);
 //   enableProximityLock/disableProximityLock — датчик приближения (экран гаснет
 //   у уха, см. TihoProximityLock);
 // - tiho/battery: статус оптимизации батареи, системный диалог её отключения
@@ -200,6 +202,12 @@ class MainActivity : FlutterActivity() {
                 "releaseCallAudio" -> {
                     TihoCallAudio.release()
                     result.success(null)
+                }
+                // Подключены ли наушники/внешний маршрут вывода (проводные,
+                // Bluetooth, USB, слуховой аппарат, BLE): видеозвонок включает
+                // громкую связь по умолчанию только без них.
+                "hasExternalAudioRoute" -> {
+                    result.success(TihoCallAudio.hasExternalRoute(this))
                 }
                 // RECORD_AUDIO (+ BLUETOOTH_CONNECT на Android 12+) — до
                 // getUserMedia, чтобы ADM/PeerConnection не поднимались раньше

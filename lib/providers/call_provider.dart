@@ -166,6 +166,9 @@ class CallNotifier extends Notifier<CallSnapshot> {
       // Диагностика звука (Linux↔Android): в debug-сборке раз в 2 с пишем
       // `[call][stats] ...` в консоль (flutter run / logcat).
       onStats: kDebugMode ? debugPrint : null,
+      // Наушники/Bluetooth: видеозвонок включает громкую связь по умолчанию
+      // только если их нет (канал `tiho/call`, см. SystemNotifications).
+      hasHeadset: SystemNotifications.hasExternalAudioRoute,
     );
     svc.onChanged = _onSnapshot;
     _service = svc;

@@ -1118,6 +1118,7 @@ class CallService {
     this.videoWatchInterval = kVideoWatchInterval,
     this.noVideoFramesTimeout = kNoVideoFramesTimeout,
     this.onStats,
+    this.hasHeadset,
   }) : _send = send,
        _createRtc = createRtc,
        _iceConfiguration = iceConfiguration;
@@ -1148,6 +1149,12 @@ class CallService {
   /// debug-сборке (`kDebugMode`); null — статистику не опрашиваем вовсе.
   final void Function(String line)? onStats;
 
+  /// Подключены ли наушники/внешний маршрут вывода (Bluetooth и т.п.) —
+  /// спрашиваем перед тем, как включить громкую связь по умолчанию в
+  /// видеозвонке: наушники есть — маршрут не перебиваем. `null` или ошибка —
+  /// считаем, что наушников нет (безопасный дефолт для видео: громкая связь).
+  final Future<bool> Function()? hasHeadset;
+
   final CallSignaler _send;
   final CallRtcFactory _createRtc;
   final Map<String, dynamic> Function() _iceConfiguration;
@@ -1164,6 +1171,18 @@ class CallService {
   bool _muted = false;
   bool _speakerOn = false;
   bool _videoCall = false;
+
+  /// Для какого звонка дефолт громкой связи (видеозвонок) уже решён —
+  /// дедупликация: повторно не форсим, ручное выключение не перебиваем.
+  String? _speakerDefaultCallId;
+
+  /// Пользователь трогал кнопку «Динамик» в этом звонке — его выбор важнее
+  /// дефолта (громкую связь больше не форсим).
+  bool _speakerManual = false;
+
+  /// Громкая связь включена нами (дефолт видеозвонка), а не пользователем —
+  /// при деградации видео до аудио возвращаем её в false.
+  bool _speakerAuto = false;
   bool _videoEnabled = false;
   String _cameraFacing = kCameraUser;
   bool _localVideoActive = false;
@@ -1302,6 +1321,9 @@ class CallService {
         _videoEnabled = false;
         _emit();
       }
+      // Видеозвонок: громкая связь по умолчанию (если нет наушников) — уже
+      // на этапе набора (`calling`), чтобы превью камеры шло со звуком.
+      await _applyVideoSpeakerDefault();
       // Аудио-менеджер мог быть отпущен прошлым звонком — закрепляем.
       await rtc.pinAudio();
       final sdp = await rtc.createOffer();
@@ -1421,6 +1443,9 @@ class CallService {
         try {
           await rtc.setVideoEnabled(false);
         } catch (_) {}
+        // Видео деградировало до аудио: если громкую связь включили мы сами
+        // (дефолт видео), возвращаем её — аудиозвонок идёт «к уху».
+        await _revertAutoSpeaker();
       }
       await rtc.setRemoteDescription(sdp, 'answer');
       _remoteDescriptionSet = true;
@@ -1484,12 +1509,69 @@ class CallService {
   /// Кнопка «Динамик» (Android/iOS): громкая связь вкл/выкл.
   Future<void> setSpeakerphoneOn(bool enabled) async {
     if (!_isBusy) return;
+    // Ручной выбор пользователя: дефолт видео больше не форсим, и при
+    // деградации до аудио его выбор не перебиваем.
+    _speakerManual = true;
+    _speakerAuto = false;
     _speakerOn = enabled;
     _emit();
     final rtc = _rtc;
     if (rtc == null) return;
     try {
       await rtc.setSpeakerphoneOn(enabled);
+    } catch (_) {}
+  }
+
+  /// Громкая связь по умолчанию для видеозвонка: включаем один раз на звонок,
+  /// только если подключены наушники/Bluetooth —
+  /// [hasHeadset] вернул false (или проверка недоступна) — и пользователь ещё
+  /// не трогал кнопку «Динамик». Состояние [CallSnapshot.speakerOn] уходит в
+  /// UI, маршрут применяет `CallRtc.setSpeakerphoneOn` (Android: через
+  /// `pinCallAudio`/`AudioSwitchManager`).
+  Future<void> _applyVideoSpeakerDefault() async {
+    if (!_videoCall) return; // аудиозвонок — дефолт не трогаем
+    final callId = _callId;
+    if (callId == null) return;
+    // По этому звонку уже решали (calling/connected/дедуп): ручное выключение
+    // пользователем повторно не перебиваем.
+    if (_speakerDefaultCallId == callId) return;
+    _speakerDefaultCallId = callId;
+    if (_speakerManual) return;
+    var headset = false;
+    try {
+      headset = await hasHeadset?.call() ?? false;
+    } catch (_) {
+      // Проверка не удалась — безопасный дефолт для видео: громкая связь.
+      headset = false;
+    }
+    if (headset) return; // наушники/BT — маршрут не перебиваем
+    // Пока ждали ответ платформы, звонок мог завершиться/смениться, а
+    // пользователь — успеть переключить «Динамик».
+    if (_callId != callId || !_videoCall) return;
+    if (_speakerManual || _speakerOn) return;
+    _speakerOn = true;
+    _speakerAuto = true;
+    _emit();
+    final rtc = _rtc;
+    if (rtc == null) return;
+    try {
+      await rtc.setSpeakerphoneOn(true);
+    } catch (_) {}
+  }
+
+  /// Видеозвонок деградировал до аудио: если громкую связь включили мы сами
+  /// (дефолт видео), возвращаем её в false — аудиозвонок идёт «к уху».
+  /// Ручной выбор пользователя не трогаем.
+  Future<void> _revertAutoSpeaker() async {
+    if (!_speakerAuto) return;
+    _speakerAuto = false;
+    if (!_speakerOn) return;
+    _speakerOn = false;
+    _emit();
+    final rtc = _rtc;
+    if (rtc == null) return;
+    try {
+      await rtc.setSpeakerphoneOn(false);
     } catch (_) {}
   }
 
@@ -1566,6 +1648,9 @@ class CallService {
     _connectedAt = null;
     _muted = false;
     _speakerOn = false;
+    _speakerDefaultCallId = null;
+    _speakerManual = false;
+    _speakerAuto = false;
     _videoCall = false;
     _videoEnabled = false;
     _cameraFacing = kCameraUser;
@@ -1597,6 +1682,9 @@ class CallService {
     _connectedAt = null;
     _muted = false;
     _speakerOn = false;
+    _speakerDefaultCallId = null;
+    _speakerManual = false;
+    _speakerAuto = false;
     _videoCall = false;
     _videoEnabled = false;
     _cameraFacing = kCameraUser;
@@ -1690,6 +1778,11 @@ class CallService {
       // PeerConnection) — закрепляем аудио за этим звонком ещё раз.
       final rtc = _rtc;
       if (rtc != null) unawaited(rtc.pinAudio());
+      // Видеозвонок: громкая связь по умолчанию, если нет наушников. Для
+      // входящего это первый момент, когда звонок соединён (`ringing` не
+      // трогаем — там рингтон); для исходящего дефолт уже применён в
+      // `calling` — сработает дедупликация.
+      unawaited(_applyVideoSpeakerDefault());
       // Диагностика звука: опрос getStats(), пока звонок соединён.
       _armStats();
       // Путь медиа (P2P/Relay): ICE-пара выбирается не мгновенно — спросим
@@ -1960,6 +2053,9 @@ class CallService {
     // Микрофон/динамик — в исходное состояние (поток уже закрыт).
     _muted = false;
     _speakerOn = false;
+    _speakerDefaultCallId = null;
+    _speakerManual = false;
+    _speakerAuto = false;
     // Путь медиа относился к завершённому соединению.
     _connectionPath = null;
     // Видео тоже относилось к завершённому соединению: рендереры освобождены

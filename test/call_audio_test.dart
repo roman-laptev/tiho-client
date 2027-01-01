@@ -130,6 +130,50 @@ void main() {
       expect(calls, isEmpty);
     });
 
+    test(
+      'hasExternalAudioRoute: Android → ответ канала (наушники есть)',
+      () async {
+        usePlatform(TargetPlatform.android);
+        final calls = _mockCallChannel(
+          <String>[],
+          answer: (call) =>
+              call.method == 'hasExternalAudioRoute' ? true : null,
+        );
+        expect(await SystemNotifications.hasExternalAudioRoute(), isTrue);
+        expect(calls.single.method, 'hasExternalAudioRoute');
+      },
+    );
+
+    test('hasExternalAudioRoute: Android → false (наушников нет)', () async {
+      usePlatform(TargetPlatform.android);
+      _mockCallChannel(
+        <String>[],
+        answer: (call) => call.method == 'hasExternalAudioRoute' ? false : null,
+      );
+      expect(await SystemNotifications.hasExternalAudioRoute(), isFalse);
+    });
+
+    test('hasExternalAudioRoute: вне Android → false без вызова', () async {
+      usePlatform(TargetPlatform.linux);
+      final calls = _mockCallChannel(<String>[]);
+      // На Linux/десктопе разговорного динамика нет: дефолт — «наушников
+      // нет», для видео это громкая связь.
+      expect(await SystemNotifications.hasExternalAudioRoute(), isFalse);
+      expect(calls, isEmpty);
+    });
+
+    test(
+      'hasExternalAudioRoute: ошибка канала → false (дефолт видео)',
+      () async {
+        usePlatform(TargetPlatform.android);
+        _mockCallChannel(
+          <String>[],
+          answer: (call) => throw PlatformException(code: 'boom'),
+        );
+        expect(await SystemNotifications.hasExternalAudioRoute(), isFalse);
+      },
+    );
+
     test('requestCallPermissions: возвращает ответ канала (false)', () async {
       usePlatform(TargetPlatform.android);
       _mockCallChannel(
