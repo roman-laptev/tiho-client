@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/link_preview_store.dart';
+import '../theme/bubble_colors.dart';
 
 /// Карточка превью ссылки под текстом сообщения.
 ///
@@ -17,13 +18,17 @@ class LinkPreviewCard extends StatelessWidget {
   const LinkPreviewCard({
     super.key,
     required this.preview,
-    required this.isDark,
+    required this.colors,
     this.maxWidth = 320,
     this.onDismiss,
   });
 
   final LinkPreview preview;
-  final bool isDark;
+
+  /// Палитра пузыря, внутри которого нарисована карточка: свой пузырь в
+  /// тёмной теме — тил (или выцветший графит в глубине истории), поэтому
+  /// цвета карточки берутся из палитры, а не из констант «тёмной темы».
+  final BubbleColors colors;
   final double maxWidth;
 
   /// Вызывается по клику на крестик: выключить превью для этого домена.
@@ -31,12 +36,11 @@ class LinkPreviewCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final titleColor = isDark ? Colors.white : Colors.black87;
-    final subColor = isDark ? Colors.white70 : Colors.black54;
-    // Акцент тёмной темы (#3D8E9A) — как colorScheme.primary в main.dart.
-    final siteColor = isDark ? const Color(0xFF3D8E9A) : Colors.blue;
+    final titleColor = colors.previewTitle;
+    final subColor = colors.previewSub;
+    final siteColor = colors.previewSite;
     // Цвет вертикальной линии цитаты — как у reply-блока.
-    final quoteColor = isDark ? const Color(0xFF8A8A8E) : Colors.black54;
+    final quoteColor = colors.quoteStrip ?? Colors.black54;
 
     final host = Uri.tryParse(preview.url)?.host ?? '';
     final site = (preview.siteName?.isNotEmpty ?? false)
@@ -156,20 +160,22 @@ class LinkPreviewPrompt extends StatelessWidget {
   const LinkPreviewPrompt({
     super.key,
     required this.host,
-    required this.isDark,
+    required this.colors,
     required this.onAdd,
     this.maxWidth = 320,
   });
 
   final String host;
-  final bool isDark;
+
+  /// Палитра пузыря (см. [LinkPreviewCard.colors]).
+  final BubbleColors colors;
   final VoidCallback onAdd;
   final double maxWidth;
 
   @override
   Widget build(BuildContext context) {
-    final bg = isDark ? const Color(0xFF202020) : const Color(0xFFF0F2F5);
-    final color = isDark ? Colors.white70 : Colors.black54;
+    final bg = colors.previewBg;
+    final color = colors.previewSub;
 
     return Container(
       constraints: BoxConstraints(maxWidth: maxWidth),

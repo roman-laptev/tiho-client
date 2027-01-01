@@ -43,7 +43,9 @@ import '../services/size_format.dart';
 import '../services/open_external.dart';
 import '../services/smiley_map.dart';
 import '../services/video_thumb.dart';
+import '../theme/bubble_colors.dart';
 import '../widgets/avatar_cropper.dart';
+import '../widgets/bubble_tint.dart';
 import '../widgets/chat_app_bar.dart';
 import '../widgets/group_avatar.dart';
 import '../widgets/link_preview_card.dart';
@@ -56,18 +58,16 @@ import 'image_full_screen.dart';
 import 'video_bubble.dart';
 
 // Тёмная палитра «как в Telegram Night»: фон переписки темнее списка
-// чатов (#212121), пузыри и поле ввода — на ступень светлее.
+// чатов (#212121), поле ввода — на ступень светлее. Цвета самих пузырей
+// (свой/чужой, реакции, ссылки, статусы, карточки) живут в BubbleColors —
+// см. lib/theme/bubble_colors.dart.
 const _darkBg = Color(0xFF181818);
 const _darkInputBg = Color(0xFF2C2C2C);
+// Фон чужого пузыря (и подложек в панели ввода).
 const _darkMsgBg = Color(0xFF2C2C2C);
 const _darkMsgText = Color(0xFFF5F5F5);
 const _darkTime = Color(0xFF8A8A8E);
 const _darkPreview = Color(0xFF8A8A8E);
-// Акцент тёмной темы (#3D8E9A) — как colorScheme.primary в main.dart:
-// галочки статусов сообщений и ссылки в тексте.
-const _darkCheck = Color(0xFF3D8E9A);
-const _darkReactionOwn = Color(0xFF50D4C3);
-const _darkReactionOther = Color(0xFF254949);
 
 /// Прозрачность подложки панели ввода: лента сообщений прокручивается под
 /// панелью и под прозрачным системным навбаром и просвечивает сквозь неё
@@ -579,13 +579,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     return '$ymd $hhmm';
   }
 
-  Widget _buildMessageText(String text, bool isDark) {
-    final baseStyle = TextStyle(
-      color: isDark ? _darkMsgText : null,
-      fontSize: 24,
-    );
+  Widget _buildMessageText(String text, BubbleColors colors) {
+    final baseStyle = TextStyle(color: colors.text, fontSize: 24);
     final linkStyle = baseStyle.copyWith(
-      color: isDark ? _darkCheck : Colors.blue,
+      color: colors.link,
       decoration: TextDecoration.underline,
     );
 
@@ -637,7 +634,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
   }
 
   /// Карточка превью под текстом сообщения (или пусто).
-  Widget _previewBlock(String text, bool isDark) {
+  Widget _previewBlock(String text, BubbleColors colors) {
     final url = _firstUrl(text);
     if (url == null) return const SizedBox.shrink();
 
@@ -656,7 +653,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
       _previews[url] = cached;
       return LinkPreviewCard(
         preview: cached,
-        isDark: isDark,
+        colors: colors,
         onDismiss: () => _dismissPreview(url),
       );
     }
@@ -666,7 +663,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     if (!allowed || !_previewRequested.contains(url)) {
       return LinkPreviewPrompt(
         host: LinkPreviewStore.normalizeDomain(host),
-        isDark: isDark,
+        colors: colors,
         onAdd: () => _enablePreview(url, host),
       );
     }
@@ -681,7 +678,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     if (preview == null) return const SizedBox.shrink();
     return LinkPreviewCard(
       preview: preview,
-      isDark: isDark,
+      colors: colors,
       onDismiss: () => _dismissPreview(url),
     );
   }
@@ -933,7 +930,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     }
   }
 
-  Widget _mediaBubble(Message m, bool isDark) {
+  Widget _mediaBubble(Message m, BubbleColors colors) {
     final media = _parseMedia(m);
     if (media == null) return const SizedBox.shrink();
     final mime = media['mime'] as String? ?? '';
@@ -974,10 +971,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                       : (sizeLabel == null
                             ? 'Скачать: $displayName'
                             : 'Скачать ($sizeLabel): $displayName'),
-                  style: TextStyle(
-                    fontSize: 18,
-                    color: isDark ? _darkMsgText : null,
-                  ),
+                  style: TextStyle(fontSize: 18, color: colors.text),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -1003,10 +997,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                   sizeLabel == null
                       ? 'Файл недоступен. Скачать?'
                       : 'Файл недоступен. Скачать ($sizeLabel)?',
-                  style: TextStyle(
-                    fontSize: 18,
-                    color: isDark ? _darkMsgText : null,
-                  ),
+                  style: TextStyle(fontSize: 18, color: colors.text),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -1036,10 +1027,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Text(
                   'Не удалось показать изображение',
-                  style: TextStyle(
-                    fontSize: 18,
-                    color: isDark ? _darkMsgText : null,
-                  ),
+                  style: TextStyle(fontSize: 18, color: colors.text),
                 ),
               ),
             ),
@@ -1065,10 +1053,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
             Flexible(
               child: Text(
                 displayName,
-                style: TextStyle(
-                  fontSize: 18,
-                  color: isDark ? _darkMsgText : null,
-                ),
+                style: TextStyle(fontSize: 18, color: colors.text),
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -1341,14 +1326,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
 
   Widget _replyBlock(
     Map<String, dynamic> reply,
-    bool isDark,
+    BubbleColors colors,
     void Function(int seq) onTap,
   ) {
     final fromRaw = (reply['from'] as String?) ?? '?';
     final from = displayNameOf(_profiles(), fromRaw);
     final preview = (reply['preview'] as String?) ?? '';
     final seq = (reply['seq'] as int?) ?? 0;
-    final color = isDark ? _darkTime : Colors.black54;
+    // Текст цитаты — мета-цвет пузыря, полоса слева — акцент пузыря.
+    final color = colors.quote ?? Colors.black54;
+    final stripColor = colors.quoteStrip ?? color;
 
     // Для reply на картинку/видео — квадратное мини-превью (48×48).
     final original = _findOriginal(seq);
@@ -1371,7 +1358,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
         margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
-          border: Border(left: BorderSide(color: color, width: 3)),
+          border: Border(left: BorderSide(color: stripColor, width: 3)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -1432,9 +1419,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     );
   }
 
-  Widget _forwardedBlock(Map<String, dynamic> fwd, bool isDark) {
+  Widget _forwardedBlock(Map<String, dynamic> fwd, BubbleColors colors) {
     final from = displayNameOf(_profiles(), (fwd['from'] as String?) ?? '?');
-    final color = isDark ? _darkTime : Colors.black54;
+    final color = colors.quote ?? Colors.black54;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -1455,7 +1442,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     );
   }
 
-  Widget _reactionsRow(List<Reaction> list, bool isDark) {
+  Widget _reactionsRow(List<Reaction> list, BubbleColors colors) {
     if (list.isEmpty) return const SizedBox.shrink();
     final counts = <String, int>{};
     for (final r in list) {
@@ -1474,16 +1461,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             decoration: BoxDecoration(
-              color: isDark
-                  ? (e.key == myEmoji ? _darkReactionOwn : _darkReactionOther)
-                  : (e.key == myEmoji
-                        ? Colors.blue.withValues(alpha: 0.2)
-                        : Colors.black12),
+              color: e.key == myEmoji
+                  ? colors.reactionOwnBg
+                  : colors.reactionOtherBg,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: e.key == myEmoji
-                    ? Colors.blue
-                    : Colors.grey.withValues(alpha: 0.3),
+                    ? colors.reactionOwnBorder
+                    : colors.reactionOtherBorder,
               ),
             ),
             child: Text.rich(
@@ -1494,13 +1479,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                   // остаётся мелкой. По высоте чип (~28 px) ровен иконкам
                   // статуса в той же строке.
                   TextSpan(text: e.key, style: const TextStyle(fontSize: 20)),
-                  TextSpan(
-                    text: ' ${e.value}',
-                    style: const TextStyle(fontSize: 15),
-                  ),
+                  // Единицу не пишем: одна реакция читается по самому эмодзи,
+                  // число появляется начиная с двойки.
+                  if (e.value > 1)
+                    TextSpan(
+                      text: reactionCountLabel(e.value),
+                      style: const TextStyle(fontSize: 15),
+                    ),
                 ],
               ),
-              style: TextStyle(color: isDark ? _darkMsgText : null),
+              style: TextStyle(color: colors.reactionText),
             ),
           ),
       ],
@@ -1513,12 +1501,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
   Widget _messageFooter({
     required Message m,
     required bool isMine,
-    required bool isDark,
+    required BubbleColors colors,
     required String time,
     required String senderName,
     required List<Reaction> reactions,
   }) {
-    final metaStyle = TextStyle(color: isDark ? _darkTime : null, fontSize: 20);
+    final metaStyle = TextStyle(color: colors.meta, fontSize: 20);
     return Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -1527,7 +1515,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
         // над ними. Flexible нужен, чтобы много чипов не переполнило строку:
         // Wrap внутри перенесёт их на вторую строку.
         if (reactions.isNotEmpty) ...[
-          Flexible(child: _reactionsRow(reactions, isDark)),
+          Flexible(child: _reactionsRow(reactions, colors)),
           const SizedBox(width: 6),
         ],
         // Имя обрезаем многоточием, а время и дату — никогда: они должны
@@ -1558,18 +1546,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                   .cancel(chatId: m.chatId, clientMsgId: m.clientMsgId),
               child: Padding(
                 padding: const EdgeInsets.only(right: 4),
-                child: Icon(
-                  Icons.delete_outline,
-                  size: 28,
-                  color: isDark ? _darkTime : null,
-                ),
+                child: Icon(Icons.delete_outline, size: 28, color: colors.meta),
               ),
             ),
-          Icon(
-            _statusIcon(m.status),
-            size: 28,
-            color: isDark ? _darkCheck : null,
-          ),
+          Icon(_statusIcon(m.status), size: 28, color: colors.status),
         ],
       ],
     );
@@ -1765,135 +1745,160 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                         final msgReactions = reactionsBySeq[m.seq] ?? const [];
                         final hasMedia = m.mediaJson != null;
 
-                        // Аватарка отправителя (как в Telegram): только в
-                        // группе, только у чужого сообщения и только у
-                        // последнего в серии одного автора.
-                        final next = i + 1 < list.length ? list[i + 1] : null;
-                        final showAvatar = showSenderAvatarInFeed(
-                          isGroup: isGroup,
-                          isMine: isMine,
-                          from: m.from,
-                          nextFrom: next?.from,
-                        );
-                        // Слот под аватарку (аватарка + зазор) — у всех чужих
-                        // сообщений группы: у сообщений без аватарки он
-                        // остаётся пустым, чтобы пузыри серии стояли на одной
-                        // вертикали, а аватарка «закрывала» серию снизу.
-                        final avatarSlot = isGroup && !isMine
-                            ? feedAvatar + kFeedAvatarGap
-                            : 0.0;
+                        // Сборка пузыря — функцией от палитры: свой пузырь в
+                        // тёмной теме перекрашивается динамически при прокрутке
+                        // (см. BubbleTint ниже), поэтому colors известны только
+                        // внутри builder'а.
+                        Widget buildItem(BubbleColors colors) {
+                          // Аватарка отправителя (как в Telegram): только в
+                          // группе, только у чужого сообщения и только у
+                          // последнего в серии одного автора.
+                          final next = i + 1 < list.length ? list[i + 1] : null;
+                          final showAvatar = showSenderAvatarInFeed(
+                            isGroup: isGroup,
+                            isMine: isMine,
+                            from: m.from,
+                            nextFrom: next?.from,
+                          );
+                          // Слот под аватарку (аватарка + зазор) — у всех чужих
+                          // сообщений группы: у сообщений без аватарки он
+                          // остаётся пустым, чтобы пузыри серии стояли на одной
+                          // вертикали, а аватарка «закрывала» серию снизу.
+                          final avatarSlot = isGroup && !isMine
+                              ? feedAvatar + kFeedAvatarGap
+                              : 0.0;
 
-                        final content = Column(
-                          crossAxisAlignment: isMine
-                              ? CrossAxisAlignment.end
-                              : CrossAxisAlignment.start,
-                          children: [
-                            if (forwarded != null)
-                              _forwardedBlock(forwarded, isDark),
-                            if (reply != null)
-                              _replyBlock(reply, isDark, _scrollToSeq),
-                            if (hasMedia) _mediaBubble(m, isDark),
-                            // Не удалось расшифровать входящее (enc=signal_error):
-                            // показываем предупреждение и кнопку запроса ключей.
-                            if (m.enc == 'signal_error')
-                              _signalErrorBlock(m, isDark, opponentId),
-                            // Групповое сообщение ждёт ключ (enc=pending_key):
-                            // SKDM ещё не пришёл. Показываем «ожидание ключа»,
-                            // расшифруется автоматически при получении SKDM.
-                            if (m.enc == 'pending_key')
-                              _pendingKeyBlock(isDark),
-                            if (m.payload.isNotEmpty &&
-                                m.enc != 'signal_error' &&
-                                m.enc != 'pending_key')
-                              _buildMessageText(m.payload, isDark),
-                            if (m.payload.isNotEmpty && m.enc != 'pending_key')
-                              _previewBlock(m.payload, isDark),
-                          ],
-                        );
+                          final content = Column(
+                            crossAxisAlignment: isMine
+                                ? CrossAxisAlignment.end
+                                : CrossAxisAlignment.start,
+                            children: [
+                              if (forwarded != null)
+                                _forwardedBlock(forwarded, colors),
+                              if (reply != null)
+                                _replyBlock(reply, colors, _scrollToSeq),
+                              if (hasMedia) _mediaBubble(m, colors),
+                              // Не удалось расшифровать входящее (enc=signal_error):
+                              // показываем предупреждение и кнопку запроса ключей.
+                              if (m.enc == 'signal_error')
+                                _signalErrorBlock(m, colors, opponentId),
+                              // Групповое сообщение ждёт ключ (enc=pending_key):
+                              // SKDM ещё не пришёл. Показываем «ожидание ключа»,
+                              // расшифруется автоматически при получении SKDM.
+                              if (m.enc == 'pending_key')
+                                _pendingKeyBlock(colors),
+                              if (m.payload.isNotEmpty &&
+                                  m.enc != 'signal_error' &&
+                                  m.enc != 'pending_key')
+                                _buildMessageText(m.payload, colors),
+                              if (m.payload.isNotEmpty &&
+                                  m.enc != 'pending_key')
+                                _previewBlock(m.payload, colors),
+                            ],
+                          );
 
-                        // Нижняя строка пузыря: реакции слева, имя и время —
-                        // всегда справа (см. _BubbleLayout).
-                        final footer = _messageFooter(
-                          m: m,
-                          isMine: isMine,
-                          isDark: isDark,
-                          time: time,
-                          senderName: displayNameOf(profiles, m.from),
-                          reactions: msgReactions,
-                        );
+                          // Нижняя строка пузыря: реакции слева, имя и время —
+                          // всегда справа (см. _BubbleLayout).
+                          final footer = _messageFooter(
+                            m: m,
+                            isMine: isMine,
+                            colors: colors,
+                            time: time,
+                            senderName: displayNameOf(profiles, m.from),
+                            reactions: msgReactions,
+                          );
 
-                        final bubble = Container(
-                          padding: EdgeInsets.all(isDark ? 15 : 20),
-                          decoration: BoxDecoration(
-                            color: isDark ? _darkMsgBg : null,
-                            borderRadius: BorderRadius.circular(12),
-                            border: isDark
-                                ? null
-                                : Border.all(color: Colors.black12),
-                          ),
-                          // Ширина пузыря = max(контент, нижняя строка),
-                          // поэтому у коротких сообщений реакции и имя со
-                          // временем сами расширяют пузырь вправо.
-                          child: _BubbleLayout(
-                            alignContentRight: isMine,
-                            children: [content, footer],
-                          ),
-                        );
-
-                        // Отступ «пустой» стороны баббла — доля ширины экрана
-                        // (12%, но не меньше 40 px): на телефоне бабблы шире,
-                        // на десктопе остаётся заметный отступ.
-                        final sideGap =
-                            (MediaQuery.sizeOf(context).width * 0.12).clamp(
-                              40.0,
-                              double.infinity,
-                            );
-
-                        return GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          // Меню открываем в точке нажатия (как правая кнопка мыши),
-                          // а не в левом верхнем углу экрана.
-                          onLongPressStart: (d) =>
-                              _showMessageMenu(context, m, d.globalPosition),
-                          onSecondaryTapDown: (d) =>
-                              _showMessageMenu(context, m, d.globalPosition),
-                          child: Padding(
-                            padding: EdgeInsets.only(
-                              left: isMine ? sideGap : 8,
-                              right: isMine ? 8 : sideGap,
-                              top: 4,
-                              bottom: 4,
+                          final bubble = Container(
+                            padding: EdgeInsets.all(isDark ? 15 : 20),
+                            decoration: BoxDecoration(
+                              color: colors.background,
+                              borderRadius: BorderRadius.circular(12),
+                              border: colors.border == null
+                                  ? null
+                                  : Border.all(color: colors.border!),
                             ),
-                            child: Align(
-                              alignment: isMine
-                                  ? Alignment.centerRight
-                                  : Alignment.centerLeft,
-                              child: MessageAvatarRow(
-                                avatar: showAvatar
-                                    ? UserAvatar(
-                                        key: Key('msg-avatar-${m.clientMsgId}'),
-                                        clientId: m.from,
-                                        radius: feedAvatar / 2,
-                                      )
-                                    : null,
-                                // Слот аватарки резервирует сама строка ленты
-                                // (в padding его нет — иначе пузырь с
-                                // аватаркой уехал бы вправо на её ширину).
-                                placeholderWidth: avatarSlot,
-                                // Тап по аватарке — полный экран (если она
-                                // есть; заглушка-буква не кликабельна).
-                                onTap:
-                                    showAvatar &&
-                                        _profileAvatarVersion(
-                                          profiles,
-                                          m.from,
-                                        ).isNotEmpty
-                                    ? () => _openUserAvatarFullScreen(m.from)
-                                    : null,
-                                child: bubble,
+                            // Ширина пузыря = max(контент, нижняя строка),
+                            // поэтому у коротких сообщений реакции и имя со
+                            // временем сами расширяют пузырь вправо.
+                            child: _BubbleLayout(
+                              alignContentRight: isMine,
+                              children: [content, footer],
+                            ),
+                          );
+
+                          // Отступ «пустой» стороны баббла — доля ширины экрана
+                          // (12%, но не меньше 40 px): на телефоне бабблы шире,
+                          // на десктопе остаётся заметный отступ.
+                          final sideGap =
+                              (MediaQuery.sizeOf(context).width * 0.12).clamp(
+                                40.0,
+                                double.infinity,
+                              );
+
+                          return GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            // Меню открываем в точке нажатия (как правая кнопка мыши),
+                            // а не в левом верхнем углу экрана.
+                            onLongPressStart: (d) =>
+                                _showMessageMenu(context, m, d.globalPosition),
+                            onSecondaryTapDown: (d) =>
+                                _showMessageMenu(context, m, d.globalPosition),
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                left: isMine ? sideGap : 8,
+                                right: isMine ? 8 : sideGap,
+                                top: 4,
+                                bottom: 4,
+                              ),
+                              child: Align(
+                                alignment: isMine
+                                    ? Alignment.centerRight
+                                    : Alignment.centerLeft,
+                                child: MessageAvatarRow(
+                                  avatar: showAvatar
+                                      ? UserAvatar(
+                                          key: Key(
+                                            'msg-avatar-${m.clientMsgId}',
+                                          ),
+                                          clientId: m.from,
+                                          radius: feedAvatar / 2,
+                                        )
+                                      : null,
+                                  // Слот аватарки резервирует сама строка ленты
+                                  // (в padding его нет — иначе пузырь с
+                                  // аватаркой уехал бы вправо на её ширину).
+                                  placeholderWidth: avatarSlot,
+                                  // Тап по аватарке — полный экран (если она
+                                  // есть; заглушка-буква не кликабельна).
+                                  onTap:
+                                      showAvatar &&
+                                          _profileAvatarVersion(
+                                            profiles,
+                                            m.from,
+                                          ).isNotEmpty
+                                      ? () => _openUserAvatarFullScreen(m.from)
+                                      : null,
+                                  child: bubble,
+                                ),
                               ),
                             ),
-                          ),
+                          );
+                        }
+
+                        // Свой пузырь в тёмной теме — оттенок по положению в
+                        // ленте, пересчитывается при прокрутке (см. BubbleTint
+                        // и BubbleColors.ownBubbleDepth). Чужие пузыри и
+                        // светлая тема — фиксированная палитра, как раньше.
+                        if (isMine && isDark) {
+                          return BubbleTint(
+                            index: i,
+                            positions: _positionsListener.itemPositions,
+                            builder: (_, depth) =>
+                                buildItem(BubbleColors.resolveOwnDark(depth)),
+                          );
+                        }
+                        return buildItem(
+                          BubbleColors.resolve(isDark: isDark, isOwn: isMine),
                         );
                       },
                     );
@@ -2509,15 +2514,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
 
   /// Блок «не удалось расшифровать» для входящего сообщения (enc=signal_error).
   /// Показывает предупреждение и кнопку «Запросить ключи» (шлёт key_request).
-  Widget _signalErrorBlock(Message m, bool isDark, String? opponentId) {
-    final color = isDark ? _darkTime : Colors.black54;
+  Widget _signalErrorBlock(Message m, BubbleColors colors, String? opponentId) {
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.red.withValues(alpha: isDark ? 0.15 : 0.08),
+        color: colors.errorBg,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.red.withValues(alpha: 0.4)),
+        border: Border.all(color: colors.errorBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2526,15 +2530,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.lock_outline, size: 20, color: Colors.red),
+              Icon(Icons.lock_outline, size: 20, color: colors.errorIcon),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
                   'Не удалось расшифровать сообщение',
-                  style: TextStyle(
-                    fontSize: 16,
-                    color: isDark ? _darkMsgText : Colors.black87,
-                  ),
+                  style: TextStyle(fontSize: 16, color: colors.errorText),
                 ),
               ),
             ],
@@ -2544,6 +2545,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
               padding: const EdgeInsets.only(top: 4),
               child: TextButton.icon(
                 style: TextButton.styleFrom(
+                  // В тёмной теме кнопка красится в акцент пузыря (в светлой —
+                  // из primary темы, как было).
+                  foregroundColor: colors.isDark ? colors.link : null,
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   minimumSize: const Size(0, 32),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -2561,7 +2565,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
               padding: const EdgeInsets.only(top: 4),
               child: Text(
                 'Ключ собеседника недоступен.',
-                style: TextStyle(fontSize: 14, color: color),
+                style: TextStyle(
+                  fontSize: 14,
+                  color: colors.quote ?? Colors.black54,
+                ),
               ),
             ),
         ],
@@ -2575,27 +2582,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
   /// Сообщение расшифруется автоматически, как только придёт SKDM
   /// (см. _retryPendingKey в auth_provider). Показываем нейтральный
   /// жёлтый индикатор ожидания — это НЕ ошибка.
-  Widget _pendingKeyBlock(bool isDark) {
+  Widget _pendingKeyBlock(BubbleColors colors) {
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.amber.withValues(alpha: isDark ? 0.15 : 0.12),
+        color: colors.pendingBg,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
+        border: Border.all(color: colors.pendingBorder),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.vpn_key_outlined, size: 20, color: Colors.orange),
+          Icon(Icons.vpn_key_outlined, size: 20, color: colors.pendingIcon),
           const SizedBox(width: 6),
           Flexible(
             child: Text(
               'Ожидание ключа… сообщение расшифруется автоматически',
-              style: TextStyle(
-                fontSize: 16,
-                color: isDark ? _darkMsgText : Colors.black87,
-              ),
+              style: TextStyle(fontSize: 16, color: colors.pendingText),
             ),
           ),
         ],
@@ -2678,6 +2682,10 @@ String participantsLabel(int count) {
     args: [count],
   );
 }
+
+/// Подпись-счётчик у эмодзи-реакции: число пишем только начиная с двойки,
+/// у одиночной реакции счётчик не показываем (emoji читается сам по себе).
+String reactionCountLabel(int count) => count > 1 ? ' $count' : '';
 
 String previewText(String payload, {int maxChars = 60}) {
   var s = payload.trim();
