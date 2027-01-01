@@ -389,6 +389,59 @@ class SystemNotifications {
     }
   }
 
+  /// Разрешены ли полноэкранные уведомления (звонок на заблокированном
+  /// экране Android).
+  ///
+  /// До Android 14 разрешение `USE_FULL_SCREEN_INTENT` установочное — true.
+  /// На Android 14+ его выдаёт пользователь, и без него полноэкранное
+  /// уведомление о входящем звонке не показывается (остаётся обычное
+  /// уведомление с кнопками «Принять»/«Отклонить»). Не Android — true
+  /// (ограничения нет), ошибка канала — true (не дёргаем пользователя
+  /// ложным диалогом).
+  static Future<bool> canUseFullScreenIntent() async {
+    if (!isAndroid) return true;
+    try {
+      return await _channel.invokeMethod<bool>('canUseFullScreenIntent') ??
+          true;
+    } catch (e) {
+      debugPrint('SystemNotifications canUseFullScreenIntent error: $e');
+      return true;
+    }
+  }
+
+  /// Открывает системные настройки «Полноэкранные уведомления» приложения
+  /// (Android 14+; на более старых — общие настройки уведомлений).
+  ///
+  /// true — настройки открылись; false — не Android или открыть не удалось.
+  static Future<bool> openFullScreenIntentSettings() async {
+    if (!isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>(
+            'openFullScreenIntentSettings',
+          ) ??
+          false;
+    } catch (e) {
+      debugPrint('SystemNotifications openFullScreenIntentSettings error: $e');
+      return false;
+    }
+  }
+
+  /// Снимает показ приложения поверх экрана блокировки (звонок завершён).
+  ///
+  /// Флаги «показывать поверх keyguard» нативная сторона ставит сама, когда
+  /// activity поднята полноэкранным уведомлением о звонке (или кнопкой
+  /// «Принять»), — здесь только сбрасываем их, чтобы приложение не
+  /// открывалось поверх блокировки после окончания звонка. На других
+  /// платформах — no-op.
+  static Future<void> clearCallLockScreen() async {
+    if (!isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('clearCallLockScreen');
+    } catch (e) {
+      debugPrint('SystemNotifications clearCallLockScreen error: $e');
+    }
+  }
+
   /// Уведомление о звонке через `flutter_local_notifications` (Linux/Windows).
   static Future<void> _showCallWithPlugin({
     required String callId,

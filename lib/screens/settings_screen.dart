@@ -7,6 +7,7 @@ import '../providers/battery_optimization_provider.dart';
 import '../providers/call_provider.dart';
 import '../providers/data_providers.dart';
 import '../providers/font_scale_provider.dart';
+import '../providers/full_screen_intent_provider.dart';
 import '../providers/history_provider.dart';
 import '../providers/link_preview_provider.dart';
 import '../providers/notifications_provider.dart';
@@ -112,6 +113,12 @@ class SettingsScreen extends ConsumerWidget {
             onChanged: (v) =>
                 ref.read(callSoundsEnabledProvider.notifier).set(v),
           ),
+          // Android: звонок на заблокированном экране (полноэкранные
+          // уведомления). На Android 14+ разрешение выдаёт пользователь.
+          if (SystemNotifications.isAndroid) ...[
+            const Divider(),
+            const _FullScreenIntentSection(),
+          ],
           // Android: фоновая работа зависит от оптимизации батареи и
           // OEM-«Автозапуска» (HyperOS/MIUI и др. морозят FGS в фоне).
           if (BatteryOptimization.isSupported) ...[
@@ -185,6 +192,100 @@ class SettingsScreen extends ConsumerWidget {
           const _ServerSection(),
         ],
       ),
+    );
+  }
+}
+
+/// Раздел «Звонки на заблокированном экране» (только Android): статус
+/// разрешения на полноэкранные уведомления и переход в системные настройки.
+///
+/// Без этого разрешения (Android 14+) входящий звонок на локскрине показывает
+/// только обычное уведомление с кнопками «Принять»/«Отклонить», а не экран
+/// звонка. До Android 14 разрешение установочное — статус всегда разрешён.
+/// Статус перечитывается при возврате из системных настроек.
+class _FullScreenIntentSection extends ConsumerStatefulWidget {
+  const _FullScreenIntentSection();
+
+  @override
+  ConsumerState<_FullScreenIntentSection> createState() =>
+      _FullScreenIntentSectionState();
+}
+
+class _FullScreenIntentSectionState
+    extends ConsumerState<_FullScreenIntentSection> {
+  /// Возврат в приложение из системных настроек: перечитываем статус.
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _refresh);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  void _refresh() {
+    ref.invalidate(fullScreenIntentAllowedProvider);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final status = ref.watch(fullScreenIntentAllowedProvider);
+    // null — статус ещё не прочитан (канал отвечает асинхронно).
+    final allowed = status.value;
+    final hintStyle = TextStyle(
+      fontSize: 16,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: Text(
+            'Звонки на заблокированном экране',
+            style: TextStyle(fontSize: 28),
+          ),
+        ),
+        ListTile(
+          title: const Text(
+            'Полноэкранные уведомления',
+            style: TextStyle(fontSize: 22),
+          ),
+          subtitle: Text(switch (allowed) {
+            null => 'Проверяем…',
+            true =>
+              'Разрешено — входящий звонок показывается на '
+                  'заблокированном экране',
+            false =>
+              'Не разрешено — на заблокированном экране показывается '
+                  'только уведомление с кнопками. Нажмите, чтобы разрешить',
+          }, style: hintStyle),
+          trailing: switch (allowed) {
+            null => null,
+            true => const Icon(Icons.check_circle_outline),
+            false => const Icon(Icons.warning_amber_outlined),
+          },
+          onTap: () async {
+            await SystemNotifications.openFullScreenIntentSettings();
+            _refresh();
+          },
+        ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Text(
+            'Xiaomi/HyperOS, Oppo, Vivo: если экран звонка не появляется на '
+            'блокировке — разрешите «Полноэкранные уведомления» в настройках '
+            'приложения вручную',
+            style: TextStyle(fontSize: 14),
+          ),
+        ),
+        const SizedBox(height: 8),
+      ],
     );
   }
 }

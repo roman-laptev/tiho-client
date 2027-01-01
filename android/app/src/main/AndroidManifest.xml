@@ -41,6 +41,13 @@
          экран, пока телефон у уха во время разговора (см. TihoProximityLock).
          Разрешение установочное, рантайм-запроса не требует. -->
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Полноэкранное уведомление о входящем звонке (звонок на заблокированном
+         экране): система сама поднимает MainActivity поверх keyguard по
+         fullScreenIntent. До Android 14 разрешение установочное, на Android
+         14+ его выдаёт пользователь (Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+         см. MainActivity.openFullScreenIntentSettings); без разрешения
+         деградируем до обычного уведомления с кнопками «Принять»/«Отклонить». -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />

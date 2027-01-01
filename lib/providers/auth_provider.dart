@@ -22,6 +22,7 @@ import 'battery_optimization_provider.dart';
 import 'call_provider.dart';
 import 'client_slot.dart';
 import 'data_providers.dart';
+import 'full_screen_intent_provider.dart';
 import 'notifications_provider.dart';
 import 'outbox_provider.dart';
 import 'presence_provider.dart';
@@ -218,6 +219,12 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
       // фоне не приходят). Условия и флаг «уже спрашивали» — в notifier.
       unawaited(
         ref.read(batteryOptimizationPromptProvider.notifier).maybePrompt(),
+      );
+      // Android 14+: один раз предлагаем разрешить полноэкранные уведомления
+      // — без них входящий звонок на заблокированном экране показывает только
+      // обычное уведомление с кнопками (условия и флаг — в notifier).
+      unawaited(
+        ref.read(fullScreenIntentPromptProvider.notifier).maybePrompt(),
       );
     } else {
       unawaited(SystemNotifications.stopBackground());

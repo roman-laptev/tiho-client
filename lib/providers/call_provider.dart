@@ -113,6 +113,10 @@ class CallNotifier extends Notifier<CallSnapshot> {
   /// [CallWakeLock].
   bool _wakeLockActive = false;
 
+  /// Android: звонок идёт и приложение может показываться поверх экрана
+  /// блокировки (звонок на локскрине) — дедупликация сброса флагов.
+  bool _callLockScreen = false;
+
   /// Удержание экрана (создаётся лениво: без видеозвонка не нужен).
   CallWakeLock? _wakeLock;
 
@@ -147,6 +151,10 @@ class CallNotifier extends Notifier<CallSnapshot> {
       // Экран больше не удерживаем (снимок `ended` мог не успеть прийти).
       _wakeLockActive = false;
       unawaited(_wakeLock?.disable());
+      // Показ поверх экрана блокировки тоже снимаем (звонок не может идти
+      // без провайдера).
+      _callLockScreen = false;
+      unawaited(SystemNotifications.clearCallLockScreen());
       final player = _soundPlayer;
       _soundPlayer = null;
       _sound = null;
@@ -192,6 +200,9 @@ class CallNotifier extends Notifier<CallSnapshot> {
     _syncProximityLock(snap);
     // Видеозвонок: экран не должен гаснуть по системному таймауту.
     _syncWakeLock(snap);
+    // Звонок на заблокированном экране: после завершения звонка снимаем
+    // показ приложения поверх keyguard.
+    _syncCallLockScreen(snap);
     if (snap.state == CallState.ringing && snap.incoming) {
       // Уведомление — только когда приложение не на переднем плане
       // (в приложении экран звонка и так виден поверх всех экранов).
@@ -301,6 +312,22 @@ class CallNotifier extends Notifier<CallSnapshot> {
     } else {
       unawaited(lock.disable());
     }
+  }
+
+  /// Android: звонок на заблокированном экране. Флаги «показывать поверх
+  /// keyguard» ставит сама MainActivity, когда её поднимает полноэкранное
+  /// уведомление о входящем звонке (или кнопка «Принять»); здесь только
+  /// сбрасываем их, когда звонок завершился, — иначе приложение потом
+  /// открывалось бы поверх экрана блокировки без разблокировки.
+  void _syncCallLockScreen(CallSnapshot snap) {
+    if (!SystemNotifications.isAndroid) return;
+    final want =
+        snap.state == CallState.ringing ||
+        snap.state == CallState.calling ||
+        snap.state == CallState.connected;
+    if (want == _callLockScreen) return;
+    _callLockScreen = want;
+    if (!want) unawaited(SystemNotifications.clearCallLockScreen());
   }
 
   /// Звук по состоянию звонка: `calling` → гудок, `ringing` → рингтон,

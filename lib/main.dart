@@ -10,6 +10,7 @@ import 'providers/auth_provider.dart';
 import 'providers/battery_optimization_provider.dart';
 import 'providers/call_provider.dart';
 import 'providers/font_scale_provider.dart';
+import 'providers/full_screen_intent_provider.dart';
 import 'providers/notifications_provider.dart';
 import 'providers/theme_provider.dart';
 import 'screens/chat_list_screen.dart';
@@ -320,6 +321,42 @@ class _RootState extends ConsumerState<_Root> {
     super.dispose();
   }
 
+  /// Диалог «разрешите звонки на заблокированном экране» (Android 14+, один
+  /// раз за установку). Без разрешения на полноэкранные уведомления входящий
+  /// звонок на локскрине показывается обычным уведомлением с кнопками, а не
+  /// экраном звонка.
+  Future<void> _showFullScreenIntentDialog() async {
+    ref.read(fullScreenIntentPromptProvider.notifier).dismiss();
+    final ctx = navigatorKey.currentContext;
+    if (ctx == null || !mounted) return;
+    final allow = await showDialog<bool>(
+      context: ctx,
+      builder: (dctx) => AlertDialog(
+        title: const Text('Звонки на заблокированном экране'),
+        content: const Text(
+          'Чтобы входящий звонок показывался на заблокированном экране '
+          '(и его можно было принять или отклонить без разблокировки), '
+          'разрешите «Тихому» полноэкранные уведомления. На Xiaomi/HyperOS, '
+          'Oppo и Vivo это может называться «Полноэкранные уведомления» '
+          'или «Всплывающие уведомления».',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dctx).pop(false),
+            child: const Text('Позже'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dctx).pop(true),
+            child: const Text('Разрешить'),
+          ),
+        ],
+      ),
+    );
+    if (allow != true) return;
+    await SystemNotifications.openFullScreenIntentSettings();
+    ref.invalidate(fullScreenIntentAllowedProvider);
+  }
+
   /// Диалог «отключите оптимизацию батареи» (Android, один раз за установку).
   ///
   /// Сначала короткое объяснение, затем системный диалог; если прошивка его
@@ -375,6 +412,16 @@ class _RootState extends ConsumerState<_Root> {
       if (!next) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _showBatteryOptimizationDialog();
+      });
+    });
+
+    // Android 14+: один раз предлагаем разрешить полноэкранные уведомления
+    // (звонок на заблокированном экране). Флаг поднимает auth_provider при
+    // старте FGS — показываем после кадра.
+    ref.listen<bool>(fullScreenIntentPromptProvider, (prev, next) {
+      if (!next) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _showFullScreenIntentDialog();
       });
     });
 

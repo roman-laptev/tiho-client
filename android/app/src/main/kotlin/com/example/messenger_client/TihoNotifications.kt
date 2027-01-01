@@ -34,6 +34,11 @@ object TihoNotifications {
     const val EXTRA_CHAT_ID = "chatId"
     const val EXTRA_CALL_ID = "callId"
     const val EXTRA_CALL_ACTION = "callAction"
+
+    // Признак запуска MainActivity полноэкранным уведомлением о входящем
+    // звонке (fullScreenIntent): по нему activity показывает экран звонка
+    // поверх keyguard (см. MainActivity.applyCallLockScreenFlags).
+    const val EXTRA_CALL_FULL_SCREEN = "callFullScreen"
     const val SERVICE_NOTIFICATION_ID = 1002
 
     // Действие кнопки «Принять» уведомления о звонке: кнопка открывает
@@ -167,6 +172,21 @@ object TihoNotifications {
         manager.notify(chatId.hashCode(), notification)
     }
 
+    // Разрешено ли полноэкранное уведомление (звонок на заблокированном
+    // экране). До Android 14 разрешение USE_FULL_SCREEN_INTENT установочное —
+    // всегда true. На Android 14+ пользователь может его не выдать
+    // (NotificationManager.canUseFullScreenIntent); тогда false — вызывающий
+    // код показывает обычное уведомление с кнопками «Принять»/«Отклонить».
+    fun canUseFullScreenIntent(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+        return try {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager?.canUseFullScreenIntent() ?: false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     // Показывает уведомление о входящем звонке с кнопками «Принять» /
     // «Отклонить» (Модуль 4). Тап по уведомлению открывает приложение.
     //
@@ -175,6 +195,12 @@ object TihoNotifications {
     // Dart поднимает FGS микрофона — с фона это запрещено на Android 14+).
     // «Отклонить» — PendingIntent.getBroadcast на CallActionReceiver: отменяет
     // уведомление и передаёт действие в Dart (MethodChannel `callAction`).
+    //
+    // Звонок на заблокированном экране: если полноэкранные уведомления
+    // разрешены, ставим fullScreenIntent — система сама поднимает MainActivity
+    // поверх keyguard, где уже рисуется экран звонка (CallOverlay). Не
+    // разрешено — обычное уведомление с кнопками (fallback).
+    @Suppress("DEPRECATION")
     fun showCall(
         context: Context,
         callId: String,
@@ -218,6 +244,24 @@ object TihoNotifications {
             callActionPending(context, callId, ACTION_CALL_REJECT),
         ).build()
 
+        // Полноэкранное уведомление (звонок на заблокированном экране): система
+        // сама поднимает MainActivity поверх keyguard. Работает только на
+        // канале IMPORTANCE_HIGH (tiho_calls_v2) и только с разрешением
+        // USE_FULL_SCREEN_INTENT; на Android 14+ пользователь мог его не дать —
+        // тогда оставляем обычное уведомление с кнопками (fallback).
+        val fullScreenPending = PendingIntent.getActivity(
+            context,
+            (EXTRA_CALL_FULL_SCREEN + callId).hashCode(),
+            Intent(context, MainActivity::class.java).apply {
+                putExtra(EXTRA_CALL_ID, callId)
+                putExtra(EXTRA_CALL_FULL_SCREEN, true)
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val largeIcon = loadAvatar(avatarPath) ?: loadAppIcon(context)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, CALLS_CHANNEL_ID)
@@ -226,6 +270,16 @@ object TihoNotifications {
             Notification.Builder(context)
         }
         if (largeIcon != null) builder.setLargeIcon(largeIcon)
+        // Экран звонка поверх keyguard: показываем содержимое уведомления и на
+        // заблокированном экране (VISIBILITY_PUBLIC) и просим систему поднять
+        // activity (setFullScreenIntent). Приоритет HIGH — для Android 7 и ниже,
+        // где каналов нет.
+        builder.setVisibility(Notification.VISIBILITY_PUBLIC)
+        @Suppress("DEPRECATION")
+        builder.setPriority(Notification.PRIORITY_HIGH)
+        if (canUseFullScreenIntent(context)) {
+            builder.setFullScreenIntent(fullScreenPending, true)
+        }
         val notification = builder
             .setSmallIcon(android.R.drawable.ic_menu_call)
             // Видеозвонок (docs/video/06, Модуль 4): свой заголовок.

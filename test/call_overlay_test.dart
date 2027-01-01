@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as webrtc;
@@ -175,6 +176,47 @@ void main() {
     await tester.pump();
     expect(n.actions, ['accept', 'reject']);
   });
+
+  testWidgets(
+    'входящий на заблокированном экране (lifecycle paused): экран звонка '
+    'виден, Принять/Отклонить работают',
+    (tester) async {
+      // Заблокированный экран: activity поднята поверх keyguard полноэкранным
+      // уведомлением (звонок на локскрине), жизненный цикл Flutter при этом
+      // paused. Оверлей рисуется независимо от lifecycle — пользователь видит
+      // «Входящий звонок» и может принять/отклонить без разблокировки.
+      final n = _FakeCallNotifier(_snap(CallState.ringing, incoming: true));
+      await tester.pumpWidget(_app(n));
+
+      tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'flutter/lifecycle',
+        const StringCodec().encodeMessage('AppLifecycleState.paused'),
+        (_) {},
+      );
+      await tester.pump();
+
+      expect(find.text('Входящий звонок'), findsOneWidget);
+      expect(find.text('звонит…'), findsOneWidget);
+      expect(find.byKey(const Key('call-accept')), findsOneWidget);
+      expect(find.byKey(const Key('call-decline')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('call-accept')));
+      await tester.pump();
+      expect(n.actions, ['accept']);
+
+      await tester.tap(find.byKey(const Key('call-decline')));
+      await tester.pump();
+      expect(n.actions, ['accept', 'reject']);
+
+      // Возвращаем lifecycle, чтобы не влиять на следующие тесты.
+      tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'flutter/lifecycle',
+        const StringCodec().encodeMessage('AppLifecycleState.resumed'),
+        (_) {},
+      );
+      await tester.pump();
+    },
+  );
 
   testWidgets('исходящий: «вызов…», кнопка Отменить → endCall', (tester) async {
     final n = _FakeCallNotifier(_snap(CallState.calling));

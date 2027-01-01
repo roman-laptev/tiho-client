@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -19,7 +20,10 @@ import io.flutter.plugin.common.MethodChannel
 //   notificationTap (тап по уведомлению при уже запущенном приложении),
 //   showCall/cancelCall (уведомление о входящем звонке), callAction
 //   (кнопки «Отклонить»/«Завершить» из CallActionReceiver и «Принять» из
-//   intent'а запуска) и getInitialCallAction (холодный старт по «Принять»);
+//   intent'а запуска), getInitialCallAction (холодный старт по «Принять»),
+//   canUseFullScreenIntent/openFullScreenIntentSettings (разрешение на
+//   полноэкранные уведомления — звонок на заблокированном экране, Android 14+)
+//   и clearCallLockScreen (снять показ поверх keyguard после звонка);
 // - tiho/background: start/stop foreground service (держит сокет в фоне);
 // - tiho/call: startCallForeground/stopCallForeground — foreground service
 //   активного звонка (тип microphone, Модуль 5); pinCallAudio/releaseCallAudio
@@ -58,6 +62,10 @@ class MainActivity : FlutterActivity() {
         initialChatId = intent?.getStringExtra(TihoNotifications.EXTRA_CHAT_ID)
         // Холодный старт по кнопке «Принять» уведомления о звонке.
         initialCallAction = readCallAction(intent)
+        // Звонок на заблокированном экране: запуск полноэкранным уведомлением
+        // (или «Принять» из уведомления) — показываем экран звонка поверх
+        // keyguard, чтобы принять/отклонить можно было без разблокировки.
+        applyCallLockScreenFlags(intent)
         TihoNotifications.ensureChannels(this)
     }
 
@@ -135,6 +143,23 @@ class MainActivity : FlutterActivity() {
                         if (callId.isNotEmpty()) {
                             TihoNotifications.cancelCall(this@MainActivity, callId)
                         }
+                        result.success(null)
+                    }
+                    "canUseFullScreenIntent" -> {
+                        // Звонок на заблокированном экране: разрешены ли
+                        // полноэкранные уведомления (Android 14+ — по выдаче
+                        // пользователя, ниже — всегда да).
+                        result.success(TihoNotifications.canUseFullScreenIntent(this@MainActivity))
+                    }
+                    "openFullScreenIntentSettings" -> {
+                        // Системные настройки «Полноэкранные уведомления» для
+                        // приложения (Android 14+).
+                        result.success(openFullScreenIntentSettings())
+                    }
+                    "clearCallLockScreen" -> {
+                        // Звонок завершён — больше не показываем приложение
+                        // поверх экрана блокировки.
+                        showOverLockScreen(false)
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -373,6 +398,10 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // Приложение уже запущено и пришло полноэкранное уведомление о звонке
+        // (или «Принять» из уведомления) — показываем экран звонка поверх
+        // экрана блокировки.
+        applyCallLockScreenFlags(intent)
         val callAction = readCallAction(intent)
         if (callAction != null) {
             notificationsChannel?.invokeMethod("callAction", callAction)
@@ -390,6 +419,80 @@ class MainActivity : FlutterActivity() {
         val action = intent.getStringExtra(TihoNotifications.EXTRA_CALL_ACTION) ?: return null
         if (callId.isEmpty() || action.isEmpty()) return null
         return mapOf("action" to action, "callId" to callId)
+    }
+
+    // Звонок на заблокированном экране: если activity поднята полноэкранным
+    // уведомлением о входящем звонке (extra `callFullScreen`) или кнопкой
+    // «Принять» из уведомления — показываем её поверх keyguard и будим экран.
+    // В остальных случаях (обычный запуск, тап по чату) флаги не трогаем:
+    // приложение не должно открываться поверх блокировки просто так.
+    private fun applyCallLockScreenFlags(intent: Intent?) {
+        if (intent == null) return
+        val fullScreen = intent.getBooleanExtra(
+            TihoNotifications.EXTRA_CALL_FULL_SCREEN,
+            false,
+        )
+        val action = readCallAction(intent)?.get("action")
+        if (fullScreen || action == TihoNotifications.CALL_ACTION_ACCEPT) {
+            showOverLockScreen(true)
+        }
+    }
+
+    // Показ activity поверх экрана блокировки (true) и сброс этого режима
+    // (false). Android 8.1+ — setShowWhenLocked/setTurnScreenOn, ниже — флаги
+    // окна. Сбрасываем после завершения звонка (метод канала
+    // `clearCallLockScreen`), чтобы приложение не открывалось поверх keyguard
+    // при следующих запусках.
+    @Suppress("DEPRECATION")
+    private fun showOverLockScreen(on: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(on)
+            setTurnScreenOn(on)
+            return
+        }
+        if (on) {
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+            )
+        } else {
+            window.clearFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+            )
+        }
+    }
+
+    // Системные настройки «Полноэкранные уведомления» для приложения (звонок
+    // на заблокированном экране). На Android 14+ — своя страница
+    // ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT; на более старых разрешение
+    // установочное, но если страница недоступна (OEM) — открываем общие
+    // настройки уведомлений приложения. true — удалось открыть.
+    private fun openFullScreenIntentSettings(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+                return true
+            } catch (e: Exception) {
+                Log.w("Tiho", "fullScreenIntent settings failed: ${e.javaClass.simpleName}")
+            }
+        }
+        return try {
+            startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                },
+            )
+            true
+        } catch (e: Exception) {
+            Log.w("Tiho", "app notification settings failed: ${e.javaClass.simpleName}")
+            false
+        }
     }
 
     // Android 13+ требует явного разрешения POST_NOTIFICATIONS; на старых
